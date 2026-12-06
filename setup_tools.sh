@@ -1,6 +1,7 @@
 #!/bin/bash
 # Check this machine for the OPTIONAL tools app.py's agent can use --
-# AmberTools, PyMOL, DSSP, Foldseek (+ its reference database), fpocket and ESM-2
+# AmberTools, PyMOL, DSSP, Foldseek (+ its reference database), fpocket, ESM-2
+# and ESMFold, MMseqs2 (+ its Swiss-Prot database) and AutoDock Vina
 # (torch env + model checkpoint) -- and
 # offer to install whichever are missing.
 #
@@ -96,6 +97,11 @@ STATUS_FOLDSEEK_AFDB="not checked"
 STATUS_FPOCKET="not checked"
 STATUS_ESM="not checked"
 STATUS_ESM_MODEL="not checked"
+STATUS_ESMFOLD="not checked"
+STATUS_MMSEQS="not checked"
+STATUS_MMSEQS_DB="not checked"
+STATUS_VINA="not checked"
+STATUS_DDG="not checked"
 
 # ── 1. AmberTools ────────────────────────────────────────────────────────────
 # Needed by: prepare_structure (hydrogens via reduce), build_membrane,
@@ -423,6 +429,144 @@ snapshot_download('$ESM_MODEL_NAME', allow_patterns=['*.json', '*.txt', 'model.s
 else
     STATUS_ESM_MODEL="not checked (no env)"
 fi
+# ESMFold (S14.3) shares this env; only its checkpoint differs, and it is big.
+if [ -n "$ESM_FOUND" ]; then
+    ESMFOLD_MODEL_NAME="${ESMFOLD_MODEL:-facebook/esmfold_v1}"
+    ESMFOLD_PROBE="from huggingface_hub import try_to_load_from_cache as t; import sys
+sys.exit(0 if all(isinstance(t('$ESMFOLD_MODEL_NAME', f), str) for f in ('config.json','pytorch_model.bin')) else 1)"
+    if "$ESM_FOUND" -c "$ESMFOLD_PROBE" >/dev/null 2>&1; then
+        echo "Model $ESMFOLD_MODEL_NAME already downloaded."
+        STATUS_ESMFOLD="found"
+    elif confirm "Download $ESMFOLD_MODEL_NAME for predict_structure (~8.5 GB, once)?"; then
+        if "$ESM_FOUND" -c "from huggingface_hub import snapshot_download
+snapshot_download('$ESMFOLD_MODEL_NAME', allow_patterns=['*.json', '*.txt', 'pytorch_model.bin'])"; then
+            STATUS_ESMFOLD="downloaded"
+        else
+            STATUS_ESMFOLD="download failed"
+        fi
+    else
+        STATUS_ESMFOLD="skipped"
+    fi
+else
+    STATUS_ESMFOLD="not checked (no env)"
+fi
+echo
+
+# ── 6. MMseqs2 + its sequence database (S14.1: score_conservation) ───────────
+# Needed by: score_conservation (homology search, then per-residue
+# conservation). The database is UniProtKB/Swiss-Prot in MMseqs2's own
+# format, built once by `mmseqs databases` -- ~1.2 GB on disk, local only.
+echo "── MMseqs2 (conservation) ───────────────────────────────────────────────"
+MM_DB="${MMSEQS_DB:-$PWD/protein-viz-agent/mmseqs_db/swissprot}"
+mm_bin=""
+if [ -n "${MMSEQS_BIN:-}" ] && [ -x "${MMSEQS_BIN:-}" ]; then
+    mm_bin="$MMSEQS_BIN"
+elif command -v mmseqs >/dev/null 2>&1; then
+    mm_bin="$(command -v mmseqs)"
+else
+    MM_ENV_PATH=$(conda env list | awk '$1 ~ /mmseqs/ {print $NF; exit}')
+    if [ -n "$MM_ENV_PATH" ] && [ -x "$MM_ENV_PATH/bin/mmseqs" ]; then
+        mm_bin="$MM_ENV_PATH/bin/mmseqs"
+    fi
+fi
+if [ -n "$mm_bin" ]; then
+    echo "Found -- $mm_bin"
+    STATUS_MMSEQS="found ($mm_bin)"
+else
+    echo "Not found. Used by: score_conservation (per-residue conservation, colouring)."
+    if confirm "Install MMseqs2 now? Small conda package."; then
+        if conda create -n mmseqs2 -c conda-forge -c bioconda mmseqs2 -y; then
+            mm_bin="$(conda env list | awk '$1=="mmseqs2" {print $NF; exit}')/bin/mmseqs"
+            STATUS_MMSEQS="installed"
+        else
+            STATUS_MMSEQS="install failed"
+        fi
+    else
+        STATUS_MMSEQS="skipped"
+    fi
+fi
+if [ -n "$mm_bin" ] && [ -x "$mm_bin" ]; then
+    if [ -f "$MM_DB.dbtype" ]; then
+        echo "Database already built -- $MM_DB"
+        STATUS_MMSEQS_DB="found ($MM_DB)"
+    elif confirm "Download the UniProtKB/Swiss-Prot database to $MM_DB (~1.2 GB on disk)?"; then
+        mkdir -p "$(dirname "$MM_DB")"
+        mm_tmp="$(mktemp -d)"
+        if "$mm_bin" databases UniProtKB/Swiss-Prot "$MM_DB" "$mm_tmp"; then
+            STATUS_MMSEQS_DB="downloaded"
+        else
+            STATUS_MMSEQS_DB="download failed"
+        fi
+        rm -rf "$mm_tmp"
+    else
+        STATUS_MMSEQS_DB="skipped"
+    fi
+else
+    STATUS_MMSEQS_DB="not checked (no binary)"
+fi
+echo
+
+# ── 7. AutoDock Vina + Meeko + RDKit (S14.2: dock_ligand) ────────────────────
+# Needed by: dock_ligand. One interpreter must import all three, so this
+# checks the env as a whole. conda's meeko lags RDKit, so pip upgrades it.
+echo "── AutoDock Vina (docking) ──────────────────────────────────────────────"
+vina_py=""
+if [ -n "${VINA_PYTHON:-}" ] && "$VINA_PYTHON" -c "import vina, meeko, rdkit" >/dev/null 2>&1; then
+    vina_py="$VINA_PYTHON"
+else
+    while IFS= read -r envpath; do
+        [ -z "$envpath" ] && continue
+        if [ -x "$envpath/bin/python" ] \
+            && "$envpath/bin/python" -c "import vina, meeko, rdkit" >/dev/null 2>&1; then
+            vina_py="$envpath/bin/python"
+            break
+        fi
+    done < <(conda env list | awk '$1 ~ /vina|autodock|adtools/ {print $NF}')
+fi
+if [ -n "$vina_py" ]; then
+    echo "Found -- $vina_py (vina + meeko + rdkit import)"
+    STATUS_VINA="found ($vina_py)"
+else
+    echo "Not found. Used by: dock_ligand (runs the docking, not just input files)."
+    if confirm "Create a 'vina' env with AutoDock Vina, Meeko and RDKit now (~0.5 GB)?"; then
+        if conda create -n vina -c conda-forge python=3.12 vina meeko rdkit gemmi scipy -y; then
+            vina_py="$(conda env list | awk '$1=="vina" {print $NF; exit}')/bin/python"
+            "$vina_py" -m pip install -q --upgrade "meeko>=0.6" || true
+            STATUS_VINA="installed"
+        else
+            STATUS_VINA="install failed"
+        fi
+    else
+        STATUS_VINA="skipped"
+    fi
+fi
+echo
+
+# ── 8. ΔΔG force field (S14.4: compute_ddg) — look only, never install ───────
+# FoldX needs an academic licence and Rosetta a non-commercial one, each
+# accepted by the user in person, so this script will not download either.
+echo "── ddG force field (FoldX / Rosetta) ────────────────────────────────────"
+ddg_found=""
+for cand in "${FOLDX_BIN:-}" "$(command -v foldx 2>/dev/null)"; do
+    [ -n "$cand" ] && [ -x "$cand" ] && { ddg_found="FoldX ($cand)"; break; }
+done
+if [ -z "$ddg_found" ]; then
+    for cand in "${ROSETTA_DDG_BIN:-}" "$(command -v cartesian_ddg 2>/dev/null)"; do
+        [ -n "$cand" ] && [ -x "$cand" ] && { ddg_found="Rosetta ($cand)"; break; }
+    done
+fi
+if [ -n "$ddg_found" ]; then
+    echo "Found -- $ddg_found"
+    STATUS_DDG="found ($ddg_found)"
+else
+    echo "None installed. compute_ddg will report unavailable, and stability questions get"
+    echo "the ESM-2 + burial proxy instead (which is not a ddG)."
+    echo "Neither engine can be installed from here -- both need a licence you accept:"
+    echo "  FoldX:   foldxsuite.crg.eu (academic licence), then export FOLDX_BIN=/path/to/foldx"
+    echo "  Rosetta: rosettacommons.org (free non-commercial), then"
+    echo "           export ROSETTA_DDG_BIN=/path/to/cartesian_ddg"
+    STATUS_DDG="not installed (licensed)"
+fi
 echo
 
 # ── Summary ──────────────────────────────────────────────────────────────────
@@ -436,6 +580,11 @@ printf "  %-12s %s\n" "AFDB (opt.)" "$STATUS_FOLDSEEK_AFDB"
 printf "  %-12s %s\n" "fpocket" "$STATUS_FPOCKET"
 printf "  %-12s %s\n" "ESM-2 env" "$STATUS_ESM"
 printf "  %-12s %s\n" "ESM-2 model" "$STATUS_ESM_MODEL"
+printf "  %-12s %s\n" "ESMFold" "$STATUS_ESMFOLD"
+printf "  %-12s %s\n" "MMseqs2" "$STATUS_MMSEQS"
+printf "  %-12s %s\n" "Swiss-Prot DB" "$STATUS_MMSEQS_DB"
+printf "  %-12s %s\n" "AutoDock Vina" "$STATUS_VINA"
+printf "  %-12s %s\n" "ddG engine" "$STATUS_DDG"
 echo
 echo "Nothing further to do -- run.sh's own discovery already looks for these"
 echo "exact conda env names (ambertools, a *pymol* name, dssp, foldseek, fpocket) every time it"

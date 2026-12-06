@@ -8,7 +8,11 @@
 #   required  conda (Miniconda), the `parora` env + Python packages, Ollama
 #             (installed and started), the model config.yaml names for app.py
 #   optional  AmberTools, PyMOL, DSSP, fpocket, Foldseek + its PDB and
-#             AlphaFold databases, ESM-2 (torch env + model checkpoint)
+#             AlphaFold databases, ESM-2 (torch env + model checkpoint),
+#             MMseqs2 + its Swiss-Prot database (conservation), AutoDock
+#             Vina + Meeko/RDKit (docking), ESMFold's checkpoint (structure
+#             prediction). A ΔΔG force field (FoldX, Rosetta) is NEVER
+#             installed here — both need a licence the user accepts.
 # The first run downloads ~15-20 GB and can take 30-60 minutes; later runs
 # only check (a few seconds) and start the app. A missing optional tool never
 # stops the launch — that feature reports "unavailable" inside the app.
@@ -211,7 +215,17 @@ record ok "Conda" "$CONDA_ROOT"
 # Miniconda refuses the default channels until their terms are accepted.
 conda_env_create() {    # conda_env_create NAME CHANNEL-ARGS... PACKAGES...
     local name="$1"; shift
-    do_install "conda env '$name'" conda create -y -n "$name" --override-channels "$@"
+    do_install "conda env '$name'" conda create -y -n "$name" --override-channels "$@" && return 0
+    # Seen on conda 26.1.1: a duplicated signature-verification plugin makes
+    # every solve die with "Conflicting plugins found for post_solves", so no
+    # env can ever be created. Disabling plugins also drops the libmamba
+    # solver they register, hence the classic solver here.
+    do_install "conda env '$name' (retry with conda plugins disabled)" \
+        _conda_create_no_plugins -y -n "$name" --override-channels "$@"
+}
+
+_conda_create_no_plugins() {
+    CONDA_NO_PLUGINS=true CONDA_SOLVER=classic conda create "$@"
 }
 
 # ── 3. Python environment ────────────────────────────────────────────────────
@@ -397,6 +411,10 @@ refresh_envs() { CONDA_ENVS="$(conda env list 2>/dev/null)"; }
 FS_DB="${FOLDSEEK_DB:-$APP_DIR/foldseek_db/pdb}"
 FS_AFDB="${FOLDSEEK_AFDB:-$APP_DIR/foldseek_db/afdb_swissprot}"
 ESM_MODEL_NAME="${ESM_MODEL:-facebook/esm2_t33_650M_UR50D}"
+# S14: MMseqs2's sequence database (conservation) and ESMFold's checkpoint
+# (structure prediction), which rides in the same torch env as ESM-2.
+MM_DB="${MMSEQS_DB:-$APP_DIR/mmseqs_db/swissprot}"
+ESMFOLD_MODEL_NAME="${ESMFOLD_MODEL:-facebook/esmfold_v1}"
 
 # Each finder sets the variable the app reads, or leaves it empty.
 find_amber() {
@@ -456,14 +474,61 @@ esm_model_cached() {
 sys.exit(0 if all(isinstance(t('$ESM_MODEL_NAME', f), str) for f in ('config.json', 'model.safetensors')) else 1)" \
         >/dev/null 2>&1
 }
+# S14.3: ESMFold's checkpoint, in the same env, with its own (much bigger) weights.
+esmfold_model_cached() {
+    [ -n "$ESM_PYTHON" ] && "$ESM_PYTHON" -c "from huggingface_hub import try_to_load_from_cache as t; import sys
+sys.exit(0 if all(isinstance(t('$ESMFOLD_MODEL_NAME', f), str) for f in ('config.json', 'pytorch_model.bin')) else 1)" \
+        >/dev/null 2>&1
+}
+# S14.1: MMseqs2 — score_conservation. Single binary, PATH/conda-env scan.
+find_mmseqs() {
+    MMSEQS_BIN=""
+    local c p
+    for c in "$(command -v mmseqs 2>/dev/null)" $(for p in $(env_path 'mmseqs'); do echo "$p/bin/mmseqs"; done); do
+        [ -n "$c" ] && [ -x "$c" ] && "$c" version >/dev/null 2>&1 && { MMSEQS_BIN="$c"; return 0; }
+    done
+    return 1
+}
+# S14.2: AutoDock Vina + Meeko + RDKit in one interpreter — dock_ligand.
+find_vina() {
+    VINA_PYTHON=""
+    local p
+    for p in $(env_path 'vina|autodock|adtools'); do
+        [ -x "$p/bin/python" ] \
+            && "$p/bin/python" -c "import vina, meeko, rdkit" >/dev/null 2>&1 \
+            && { VINA_PYTHON="$p/bin/python"; return 0; }
+    done
+    return 1
+}
+# S14.4: a ΔΔG force field, if the user has installed one themselves. Both
+# FoldX and Rosetta need a licence, so this only ever looks.
+find_ddg() {
+    DDG_ENGINE=""
+    local c p
+    for c in "$(command -v foldx 2>/dev/null)" $(for p in $(env_path 'foldx'); do echo "$p/bin/foldx"; done); do
+        [ -n "$c" ] && [ -x "$c" ] && { FOLDX_BIN="$c"; DDG_ENGINE="FoldX ($c)"; return 0; }
+    done
+    for c in "$(command -v cartesian_ddg 2>/dev/null)" \
+             "${ROSETTA_DDG_BIN:-}" "${ROSETTA_HOME:-/nonexistent}/bin/cartesian_ddg"; do
+        [ -n "$c" ] && [ -x "$c" ] && { ROSETTA_DDG_BIN="$c"; DDG_ENGINE="Rosetta ($c)"; return 0; }
+    done
+    return 1
+}
+# S14.1: MMseqs2's own database format, built by `mmseqs databases`.
+mmseqs_db_ready() { [ -f "$MM_DB.dbtype" ]; }
 opt_result() {  # opt_result NAME FOUND-PATH
     if [ -n "$2" ]; then ok "$1 — $2"; record ok "$1" "$2"
     else bad "$1 — not available (that feature reports 'unavailable')"; record warn "$1" "not available"; fi
 }
 
 find_amber; find_pymol; find_dssp; find_foldseek; find_fpocket; find_esm
+find_mmseqs; find_vina; find_ddg
 # Say up front when the long first-run downloads are coming.
 todo=""
+[ -n "$MMSEQS_BIN" ]     || todo="$todo MMseqs2"
+mmseqs_db_ready          || todo="$todo Swiss-Prot-database(~1.2 GB)"
+[ -n "$VINA_PYTHON" ]    || todo="$todo AutoDock-Vina"
+esmfold_model_cached     || todo="$todo ESMFold(~8.5 GB)"
 [ -z "$PACKMOL_MEMGEN" ] && todo="$todo AmberTools"
 [ -z "$PYMOL_PYTHON" ]   && todo="$todo PyMOL"
 [ -z "$DSSP_BIN" ]       && todo="$todo DSSP"
@@ -542,6 +607,56 @@ snapshot_download('$ESM_MODEL_NAME', allow_patterns=['*.json', '*.txt', 'model.s
     fi
     if esm_model_cached; then opt_result "ESM-2 model" "$ESM_MODEL_NAME"
     else opt_result "ESM-2 model" ""; fi
+    # S14.3 ESMFold — predict_structure: the folding checkpoint, same env.
+    if ! esmfold_model_cached && room_for "ESMFold model" 9; then
+        do_install "ESMFold model $ESMFOLD_MODEL_NAME (~8.5 GB)" "$ESM_PYTHON" -c \
+            "from huggingface_hub import snapshot_download
+snapshot_download('$ESMFOLD_MODEL_NAME', allow_patterns=['*.json', '*.txt', 'pytorch_model.bin'])"
+    fi
+    if esmfold_model_cached; then opt_result "ESMFold model" "$ESMFOLD_MODEL_NAME"
+    else opt_result "ESMFold model" ""; fi
+fi
+
+# S14.1 MMseqs2 — score_conservation: the binary, then its sequence database.
+if [ -z "$MMSEQS_BIN" ]; then
+    conda_env_create mmseqs2 -c conda-forge -c bioconda mmseqs2
+    refresh_envs; find_mmseqs
+fi
+opt_result "MMseqs2" "$MMSEQS_BIN"
+if [ -n "$MMSEQS_BIN" ] && ! mmseqs_db_ready && room_for "Swiss-Prot database" 2; then
+    mkdir -p "$(dirname "$MM_DB")"
+    mm_tmp="$(mktemp -d)"
+    do_install "MMseqs2 UniProtKB/Swiss-Prot database (~1.2 GB)" \
+        "$MMSEQS_BIN" databases UniProtKB/Swiss-Prot "$MM_DB" "$mm_tmp"
+    rm -rf "$mm_tmp"
+fi
+if mmseqs_db_ready; then opt_result "Swiss-Prot DB" "$MM_DB"
+else opt_result "Swiss-Prot DB" ""; fi
+
+# S14.2 AutoDock Vina — dock_ligand. Its own env: RDKit and Meeko are heavy,
+# and conda's meeko is too old for RDKit 2026, so pip upgrades it in place.
+if [ -z "$VINA_PYTHON" ]; then
+    conda_env_create vina -c conda-forge python=3.12 vina meeko rdkit gemmi scipy
+    refresh_envs
+    for p in $(env_path '^vina$'); do
+        [ -x "$p/bin/python" ] && do_install "a current Meeko in the vina env" \
+            "$p/bin/python" -m pip install -q --upgrade "meeko>=0.6"
+    done
+    refresh_envs; find_vina
+fi
+opt_result "AutoDock Vina" "$VINA_PYTHON"
+
+# S14.4 ΔΔG force field — compute_ddg. Never installed here: FoldX needs an
+# academic licence and Rosetta a non-commercial one, both accepted by the
+# user. Found if they put one on this machine.
+if [ -n "$DDG_ENGINE" ]; then
+    opt_result "ΔΔG engine" "$DDG_ENGINE"
+else
+    warn "ΔΔG engine — none installed (compute_ddg reports unavailable; stability questions"
+    warn "  get the ESM-2 + burial proxy instead). Both need a licence you accept yourself:"
+    warn "  FoldX (foldxsuite.crg.eu) then set FOLDX_BIN, or Rosetta cartesian_ddg"
+    warn "  (rosettacommons.org) then set ROSETTA_DDG_BIN."
+    record warn "ΔΔG engine" "not installed (licensed)"
 fi
 
 # What the app reads (unset = that tool reports "unavailable").
@@ -550,6 +665,11 @@ fi
 [ -n "$DSSP_BIN" ]       && export DSSP_BIN
 [ -n "$FPOCKET_BIN" ]    && export FPOCKET_BIN
 [ -n "$ESM_PYTHON" ]     && export ESM_PYTHON
+[ -n "$MMSEQS_BIN" ]     && export MMSEQS_BIN
+mmseqs_db_ready          && export MMSEQS_DB="$MM_DB"
+[ -n "$VINA_PYTHON" ]    && export VINA_PYTHON
+[ -n "${FOLDX_BIN:-}" ]       && export FOLDX_BIN
+[ -n "${ROSETTA_DDG_BIN:-}" ] && export ROSETTA_DDG_BIN
 if [ -n "$FOLDSEEK_BIN" ]; then
     export FOLDSEEK_BIN
     [ -f "$FS_DB.dbtype" ]   && export FOLDSEEK_DB="$FS_DB"

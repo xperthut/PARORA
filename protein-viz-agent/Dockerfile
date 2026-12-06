@@ -41,6 +41,16 @@ COPY protein-viz-agent/structure_search.py .
 COPY protein-viz-agent/pockets.py .
 COPY protein-viz-agent/esm_tools.py .
 COPY protein-viz-agent/esm_worker.py .
+# S14 science modules. Their backends (MMseqs2, Vina, ESMFold's
+# checkpoint, FoldX/Rosetta) are NOT in this image, so those tools
+# report unavailable here; literature search needs only HTTP and works.
+COPY protein-viz-agent/conservation.py .
+COPY protein-viz-agent/docking.py .
+COPY protein-viz-agent/dock_worker.py .
+COPY protein-viz-agent/esmfold.py .
+COPY protein-viz-agent/fold_worker.py .
+COPY protein-viz-agent/ddg.py .
+COPY protein-viz-agent/literature.py .
 COPY protein-viz-agent/jobs.py .
 COPY protein-viz-agent/md_run.py .
 COPY protein-viz-agent/md_worker.py .

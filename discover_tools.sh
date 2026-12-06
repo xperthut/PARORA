@@ -161,7 +161,71 @@ if [ -z "${ESM_PYTHON:-}" ]; then
 fi
 if [ -n "${ESM_PYTHON:-}" ]; then
     echo "ESM-2 env found -- ESM_PYTHON=$ESM_PYTHON (model is checked on first use)"
+    echo "  (the same env runs ESMFold for predict_structure; its checkpoint is checked on first use)"
 else
-    echo "ESM-2 not found -- predict_mutation_effect will report unavailable rather than fail."
+    echo "ESM-2 not found -- predict_mutation_effect and predict_structure will report"
+    echo "unavailable rather than fail."
     echo "Run 'bash setup_tools.sh' to create the env and download the model."
+fi
+
+# ── 4.6. MMseqs2 discovery (optional: score_conservation) ────────────────────
+# Binary: MMSEQS_BIN, else PATH, else a conda env whose name mentions mmseqs.
+# Database: MMSEQS_DB, else protein-viz-agent/mmseqs_db/swissprot. Never
+# downloaded from here -- that is setup_tools.sh / run.sh.
+if [ -z "${MMSEQS_BIN:-}" ]; then
+    if command -v mmseqs >/dev/null 2>&1; then
+        export MMSEQS_BIN="$(command -v mmseqs)"
+    else
+        MM_ENV_PATH=$(conda env list | awk '$1 ~ /mmseqs/ {print $NF; exit}')
+        if [ -n "$MM_ENV_PATH" ] && [ -x "$MM_ENV_PATH/bin/mmseqs" ]; then
+            export MMSEQS_BIN="$MM_ENV_PATH/bin/mmseqs"
+        fi
+    fi
+fi
+MM_DB="${MMSEQS_DB:-$_PARORA_ROOT/protein-viz-agent/mmseqs_db/swissprot}"
+if [ -n "${MMSEQS_BIN:-}" ] && [ -f "$MM_DB.dbtype" ]; then
+    export MMSEQS_DB="$MM_DB"
+    echo "MMseqs2 found -- MMSEQS_BIN=$MMSEQS_BIN, MMSEQS_DB=$MMSEQS_DB"
+else
+    echo "Conservation scoring not ready -- score_conservation will report unavailable."
+    [ -z "${MMSEQS_BIN:-}" ] && echo "  binary:   conda create -n mmseqs2 -c conda-forge -c bioconda mmseqs2"
+    [ -f "$MM_DB.dbtype" ] || echo "  database: mmseqs databases UniProtKB/Swiss-Prot $MM_DB /tmp/mm   (~1.2 GB on disk)"
+fi
+
+# ── 4.7. AutoDock Vina discovery (optional: dock_ligand) ─────────────────────
+# One interpreter has to import vina, meeko and rdkit together, so this is a
+# whole-env probe like PyMOL's, not a binary scan.
+if [ -z "${VINA_PYTHON:-}" ]; then
+    while IFS= read -r envpath; do
+        [ -z "$envpath" ] && continue
+        if [ -x "$envpath/bin/python" ] \
+            && "$envpath/bin/python" -c "import vina, meeko, rdkit" >/dev/null 2>&1; then
+            export VINA_PYTHON="$envpath/bin/python"
+            break
+        fi
+    done < <(conda env list | awk '$1 ~ /vina|autodock|adtools/ {print $NF}')
+fi
+if [ -n "${VINA_PYTHON:-}" ]; then
+    echo "AutoDock Vina found -- VINA_PYTHON=$VINA_PYTHON"
+else
+    echo "AutoDock Vina not found -- dock_ligand will report unavailable rather than fail."
+    echo "  conda create -n vina -c conda-forge python=3.12 vina meeko rdkit gemmi"
+fi
+
+# ── 4.8. ΔΔG force field (optional: compute_ddg) ─────────────────────────────
+# Only ever looked for: FoldX and Rosetta each need a licence the user accepts,
+# so nothing here (or in run.sh) installs them.
+if [ -z "${FOLDX_BIN:-}" ] && command -v foldx >/dev/null 2>&1; then
+    export FOLDX_BIN="$(command -v foldx)"
+fi
+if [ -z "${ROSETTA_DDG_BIN:-}" ] && command -v cartesian_ddg >/dev/null 2>&1; then
+    export ROSETTA_DDG_BIN="$(command -v cartesian_ddg)"
+fi
+if [ -n "${FOLDX_BIN:-}" ] || [ -n "${ROSETTA_DDG_BIN:-}" ]; then
+    echo "ddG engine found -- FOLDX_BIN=${FOLDX_BIN:-none} ROSETTA_DDG_BIN=${ROSETTA_DDG_BIN:-none}"
+else
+    echo "No ddG force field -- compute_ddg reports unavailable and stability questions get"
+    echo "the ESM-2 + burial proxy. Both engines are licensed: FoldX (foldxsuite.crg.eu,"
+    echo "academic) then FOLDX_BIN, or Rosetta cartesian_ddg (rosettacommons.org,"
+    echo "non-commercial) then ROSETTA_DDG_BIN."
 fi

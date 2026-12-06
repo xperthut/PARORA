@@ -23,10 +23,11 @@ Case format (one JSON object per line; '#'-lines and blank lines ignored):
 
     id        unique slug
     category  lookup | multistep | plan | ambiguity | destructive | recovery |
-              guardrail | multiturn | selfcheck | parallel | jobs
+              guardrail | multiturn | selfcheck | parallel | jobs | science
     groups    TOOL_GROUPS names the case exercises (coverage report)
     source    "log" (seeded from logs/parora.log) or "synthetic"
-    requires  optional: network, fpocket, foldseek, esm, dssp, pymol, amber, openmm;
+    requires  optional: network, fpocket, foldseek, esm, dssp, pymol, amber, openmm,
+              mmseqs (conservation), vina (docking), esmfold, ddg (FoldX/Rosetta);
               "!name" = only when that backend is absent (e.g. "!amber" for
               the "AmberTools not installed" path)
     preload   optional list run before the first turn, without the model:
@@ -83,7 +84,8 @@ COURTESY = re.compile(r"anything else|let me know|can i (help|assist) you|"
                       r"would you like (me )?to (do|perform|try) (anything|something|any) "
                       r"(else|further|more)", re.I)
 DISCOVERED = ("PACKMOL_MEMGEN", "DSSP_BIN", "FOLDSEEK_BIN", "FOLDSEEK_DB", "FOLDSEEK_AFDB",
-              "FPOCKET_BIN", "PYMOL_PYTHON", "ESM_PYTHON")
+              "FPOCKET_BIN", "PYMOL_PYTHON", "ESM_PYTHON",
+              "MMSEQS_BIN", "MMSEQS_DB", "VINA_PYTHON", "FOLDX_BIN", "ROSETTA_DDG_BIN")
 
 
 def discover_tools() -> None:
@@ -359,6 +361,13 @@ def availability() -> dict:
         "pymol": lambda: __import__("pymol_render").find_pymol_python(),
         "amber": lambda: __import__("simulation").available(),
         "openmm": lambda: not __import__("md_run").available(),
+        # S14 backends: conservation (MMseqs2 + its database), docking
+        # (Vina/Meeko/RDKit env), structure prediction (ESMFold checkpoint)
+        # and a licensed ddG force field.
+        "mmseqs": lambda: __import__("conservation").available(),
+        "vina": lambda: __import__("docking").available(),
+        "esmfold": lambda: __import__("esmfold").available(),
+        "ddg": lambda: __import__("ddg").available(),
     }.items():
         try:
             out[name] = bool(probe())

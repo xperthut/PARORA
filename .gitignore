@@ -42,6 +42,13 @@ protein-viz-agent/structures/*
 # Foldseek reference database (multi-GB, downloaded on request by setup_tools.sh)
 protein-viz-agent/foldseek_db/
 
+# MMseqs2 sequence database (S14.1, ~1.2 GB, built by run.sh/setup_tools.sh)
+protein-viz-agent/mmseqs_db/
+
+# S14 run output: docking poses and predicted models
+protein-viz-agent/docking/
+protein-viz-agent/predicted/
+
 # Data files
 *.csv
 *.tsv
@@ -92,6 +99,12 @@ evals/reports/
 
 # run.sh first-launch marker for setup_tools.sh
 .tools_checked
+
+# FoldX (S14.4, compute_ddg): licensed, per-user, and its licence forbids
+# distributing any software that includes it — so the binary, its zips and
+# whatever it unpacks beside them never enter git. Point FOLDX_BIN at it.
+FoldX/
+foldx*
 
 # S11 thumbs-up candidates (real user prompts)
 protein-viz-agent/feedback/

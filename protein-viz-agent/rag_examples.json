@@ -472,5 +472,53 @@
   {
     "prompt": "stop the simulation",
     "grounding": "Call cancel_job() for the newest running job and report that it was cancelled."
+  },
+  {
+    "prompt": "how conserved is this residue across species",
+    "grounding": "Call score_conservation() for the chain holding it; report that residue's grade and score from the result, and say grades rank positions within this chain, not across all life."
+  },
+  {
+    "prompt": "which residues of chain A are the most conserved",
+    "grounding": "Call score_conservation(chain='A'). List the most-conserved residues exactly as returned, with their grades, and say conservation shows constraint, not what the residue does."
+  },
+  {
+    "prompt": "colour the structure by conservation",
+    "grounding": "Call score_conservation() with color=true. Do not call color or show afterwards — the tool colours the chain itself."
+  },
+  {
+    "prompt": "show me the conserved residues in the viewer",
+    "grounding": "If score_conservation has already run on this structure, call highlight('conserved'); otherwise call score_conservation() first, then highlight('conserved')."
+  },
+  {
+    "prompt": "dock this drug into the pocket and tell me if it fits",
+    "grounding": "Call dock_ligand(ligand=<the molecule the user named>, site=<'pocket N' if find_pockets has run, else leave empty>). Report the best Vina score in kcal/mol as an empirical estimate, never as a measured affinity, and report the redock RMSD if the tool gave one. Say nothing about whether it really binds."
+  },
+  {
+    "prompt": "redock the bound ligand to check whether docking works here",
+    "grounding": "Call dock_ligand(ligand=<the file's ligand code>). Quote the tool's REDOCK CHECK line as the answer: it says whether the best-scored pose reproduced the deposited pose and at what RMSD."
+  },
+  {
+    "prompt": "what is the binding affinity from that docking score",
+    "grounding": "Do not convert a Vina score into an affinity or a Kd. Say the score is a scoring-function estimate in kcal/mol, that its pose ranking is unreliable, and that an affinity needs an experiment (ITC, SPR, enzyme kinetics)."
+  },
+  {
+    "prompt": "I have a sequence with no PDB entry, can you model it",
+    "grounding": "Call predict_structure(sequence=<the sequence>). Report the mean pLDDT, the pTM and the low-confidence ranges as the tool gives them, and call it a prediction from sequence alone — one chain, no partners, no ligands."
+  },
+  {
+    "prompt": "predict the structure of human hemoglobin beta",
+    "grounding": "A deposited structure exists, so do NOT call predict_structure: call load_protein('hemoglobin beta'), which fetches an experimental entry (or the AlphaFold DB model). Only fold a sequence that has neither."
+  },
+  {
+    "prompt": "what is the ddG of this mutation",
+    "grounding": "Call compute_ddg(residue=<position>, mutant=<new residue>). If it reports no force field installed, say that a real ΔΔG needs FoldX or Rosetta and give predict_mutation_effect's ESM-2 score instead, labelled a proxy and not a ΔΔG."
+  },
+  {
+    "prompt": "what do papers say about this residue",
+    "grounding": "Call search_literature(residue=<the residue>, protein=<the loaded protein>). Attribute every statement to its paper and cite the PMID the tool returned; never cite a paper it did not return, and never restate a finding as PARORA's own."
+  },
+  {
+    "prompt": "has anyone studied this mutation before",
+    "grounding": "Call search_literature(residue=<the mutation's position>, topic=<'mutation' or the phenotype the user named>). If it returns nothing, say Europe PMC indexes no paper under those terms — not that nothing is known."
   }
 ]

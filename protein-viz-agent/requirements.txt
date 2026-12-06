@@ -8,6 +8,9 @@ rcsb-api
 requests
 MDAnalysis
 numpy
+# Runs minimisation / short MD jobs (md_worker.py, S13) on the Amber topology
+# tleap builds. Pip wheel; uses OpenCL/CUDA when present, CPU otherwise.
+openmm
 pandas   # imported directly by analysis_tools.py; was only arriving transitively via streamlit
 # Sequence-alignment matching for superposing structures with different
 # residue numbering. Optional: superpose.py falls back to numbering-based

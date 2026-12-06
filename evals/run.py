@@ -23,14 +23,16 @@ Case format (one JSON object per line; '#'-lines and blank lines ignored):
 
     id        unique slug
     category  lookup | multistep | plan | ambiguity | destructive | recovery |
-              guardrail | multiturn | selfcheck | parallel
+              guardrail | multiturn | selfcheck | parallel | jobs
     groups    TOOL_GROUPS names the case exercises (coverage report)
     source    "log" (seeded from logs/parora.log) or "synthetic"
-    requires  optional: network, fpocket, foldseek, esm, dssp, pymol, amber;
+    requires  optional: network, fpocket, foldseek, esm, dssp, pymol, amber, openmm;
               "!name" = only when that backend is absent (e.g. "!amber" for
               the "AmberTools not installed" path)
     preload   optional list run before the first turn, without the model:
-              "1CRN" (fetch_structure) or {"tool": name, "args": {...}}
+              "1CRN" (fetch_structure) or {"tool": name, "args": {...}};
+              {"wait_jobs": seconds} waits for every queued/running job (S13)
+              to finish. Jobs run in the report dir's jobs/ (PARORA_JOBS_DIR)
     turns     list of prompts; an item may be {"prompt": ..., "expect": {...}}
               to score an intermediate turn
     expect    scored against the last turn:
@@ -235,6 +237,8 @@ class Harness:
 
     def __init__(self, log_dir: Path):
         os.environ["PARORA_LOG_DIR"] = str(log_dir)
+        # S13 jobs of this run stay with its report (and ids start at job001).
+        os.environ.setdefault("PARORA_JOBS_DIR", str(log_dir / "jobs"))
         os.environ.setdefault("STREAMLIT_LOGGER_LEVEL", "error")
         os.chdir(APP_DIR)                     # app.py uses ./structures etc.
         sys.path.insert(0, str(APP_DIR))
@@ -289,6 +293,15 @@ class Harness:
         for item in items:
             if isinstance(item, str):
                 item = {"tool": "fetch_structure", "args": {"pdb_id": item}}
+            if "wait_jobs" in item:
+                import jobs
+                end = time.time() + float(item["wait_jobs"])
+                while (any(j["status"] in ("queued", "running") for j in jobs.list_jobs())
+                       and time.time() < end):
+                    time.sleep(3)
+                if any(j["status"] in ("queued", "running") for j in jobs.list_jobs()):
+                    errors.append(f"wait_jobs: still running after {item['wait_jobs']} s")
+                continue
             fn = self.app.TOOL_DISPATCH[item["tool"]]
             res = self.app.as_tool_result(fn(item.get("args", {})))
             if not res.ok:
@@ -345,6 +358,7 @@ def availability() -> dict:
         "dssp": lambda: __import__("topology").find_dssp(),
         "pymol": lambda: __import__("pymol_render").find_pymol_python(),
         "amber": lambda: __import__("simulation").available(),
+        "openmm": lambda: not __import__("md_run").available(),
     }.items():
         try:
             out[name] = bool(probe())

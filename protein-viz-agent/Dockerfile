@@ -41,6 +41,9 @@ COPY protein-viz-agent/structure_search.py .
 COPY protein-viz-agent/pockets.py .
 COPY protein-viz-agent/esm_tools.py .
 COPY protein-viz-agent/esm_worker.py .
+COPY protein-viz-agent/jobs.py .
+COPY protein-viz-agent/md_run.py .
+COPY protein-viz-agent/md_worker.py .
 COPY protein-viz-agent/rag_grounding.py .
 COPY protein-viz-agent/rag_examples.json .
 COPY protein-viz-agent/viewer_component/ ./viewer_component/

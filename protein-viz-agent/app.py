@@ -131,6 +131,11 @@ import quantum as qm
 # GROMACS run files and Rosetta job files.
 import simulation as sim
 
+# Jobs (S13): a disk-backed queue that runs minimisation / short MD with
+# OpenMM in a worker process, and MDAnalysis analysis of the trajectory.
+import jobs
+import md_run
+
 # Membrane embedding — orient a membrane protein across the bilayer and pack
 # lipids around it with PACKMOL-Memgen. Shells out to AmberTools rather than
 # importing it, and reports its own availability, so the import is always safe.
@@ -293,6 +298,7 @@ defaults = {
     "oniom_model":     None,    # the most recent ONIOM layering
     "ligand_params":   {},      # (structure, code) → {mol2, frcmod, charge, note}
     "amber_build":     None,    # the most recent tleap result
+    "job_watch":       {},      # job id → {request, analyze, notified} — see _jobs_poll_ui (S13)
     "membrane_job":    None,    # the running or finished membrane build
     "membrane_msg":    None,    # status line from the most recent membrane step
     "oriented":        {},      # pdb_id → {path, info, source} for oriented copies
@@ -2603,6 +2609,225 @@ def tool_setup_oniom(center: str = "", radius: float = 4.0,
                files=_written(files, dest, archive))
 
 
+# ═══════════════════════════════════════════════════════════════════════════════
+# Jobs (S13): run minimisation / short MD, watch it, analyse the trajectory
+# ═══════════════════════════════════════════════════════════════════════════════
+# The agent loop is one request; a job outlives it. run_simulation queues a
+# job (jobs.py, md_worker.py) and returns at once; the chat polls
+# (_jobs_poll_ui) and, when a job whose request asked for results finishes,
+# sends that request back as a follow-up so analyze_trajectory runs without
+# the user asking again.
+
+JOB_TOOLS = {"run_simulation"}          # always confirmed first (cost, time)
+_JOB_WANTS_ANALYSIS = re.compile(
+    r"whether|\bstay|stable|stabil|rmsd|rmsf|analy[sz]|tell me|flexib|h-?bond|"
+    r"pocket|\bmove|drift|report|result|what happens|unfold|dissociat|leave")
+
+
+def _reusable_build(name: str, ff: str):
+    """The last tleap build when it is this structure's, with this force field."""
+    b = st.session_state.get("amber_build")
+    if (b and b.get("ok") and b.get("name") == name and Path(b["prmtop"]).exists()
+            and f"leaprc.protein.{ff}" in (b.get("script") or "")):
+        return b
+    return None
+
+
+def _run_args(args: dict) -> dict:
+    """run_simulation's arguments, normalised the way the tool reads them."""
+    protocol = "minimize" if re.match(r"min", str(args.get("protocol") or "md").lower()) else "md"
+    ps = min(max(_num(args.get("picoseconds"), md_run.DEFAULT_PS), 1.0), md_run.MAX_PS)
+    return {"protocol": protocol, "picoseconds": ps,
+            "force_field": _pick_option(args.get("force_field") or "", sim.PROTEIN_FFS,
+                                        "ff19SB") or "ff19SB"}
+
+
+def _job_estimate(args: dict) -> dict:
+    """Atoms and wall time for a run_simulation call, before it runs."""
+    a = _run_args(args)
+    name, entry = simulation_target(args.get("target") or "")
+    if not entry:
+        return {}
+    build = _reusable_build(name, a["force_field"])
+    atoms = (build or {}).get("atoms")
+    if not atoms:
+        # Waters (4 sites for OPC/TIP4P) + the solute with hydrogens.
+        heavy = sum(1 for l in prp.read_lines(entry["path"]) if l.startswith("ATOM"))
+        sites = 4 if sim.PROTEIN_FFS[a["force_field"]]["water"] in ("opc", "tip4pew") else 3
+        atoms = sim.estimate_waters(entry["path"], 12.0, "octahedron") * sites + 2 * heavy
+    est = md_run.estimate(int(atoms), a["protocol"], a["picoseconds"], build is None)
+    est.update(a, structure=name)
+    return est
+
+
+def _job_confirm_text(args: dict) -> str:
+    est = _job_estimate(args)
+    if not est:
+        return "start a simulation job"
+    what = ("minimise" if est["protocol"] == "minimize" else
+            f"minimise, heat, equilibrate and run {est['picoseconds']:g} ps of MD on")
+    return (f"{what} {est['structure']} as a background job (~{est['atoms']:,} atoms, "
+            f"roughly {md_run.human_time(est['seconds'])} on {est['platform']})")
+
+
+def tool_run_simulation(target: str = "", protocol: str = "md", picoseconds: float = 100.0,
+                        temperature: float = 300.0, pressure: float = 1.0,
+                        force_field: str = "ff19SB", water_model: str = "",
+                        salt_concentration: float = 0.15) -> ToolResult:
+    """
+    Minimise, or minimise + heat + equilibrate + short production MD, as a job.
+
+    Builds the Amber system with tleap first unless this structure's build
+    with the same force field exists. Returns the job id at once.
+    """
+    if str(st.session_state.get("current_request") or "").startswith("[job finished]"):
+        return _blocked("Blocked — this is the automatic follow-up of a finished job. Do "
+                        "not start another simulation: call analyze_trajectory.")
+    why = md_run.available()
+    if why:
+        return _fail(f"Cannot run a simulation here: {why}.")
+    if not structures():
+        return _fail(NO_STRUCTURE)
+    name, entry = simulation_target(target)
+    if not entry:
+        return _fail(f"No structure called '{target}' is loaded. Loaded: "
+                     + (", ".join(x["pdb_id"] for x in structures()) or "none") + ".")
+    a = _run_args({"protocol": protocol, "picoseconds": picoseconds,
+                   "force_field": force_field})
+    ff = a["force_field"]
+    asked_ps = _num(picoseconds, md_run.DEFAULT_PS)
+    params, missing = stored_ligand_params(name, entry)
+    if missing:
+        return _fail(f"Cannot simulate {name} yet: {', '.join(missing)} has no parameters. "
+                     f"Call parameterize_ligand for each (it needs the net charge), then "
+                     f"run_simulation again.", {"missing_parameters": list(missing)},
+                     hints=[f"parameterize_ligand {c}" for c in missing])
+    build = _reusable_build(name, ff)
+    notes = [_unprepared_note(name).strip()] if _unprepared_note(name) else []
+    if not build:
+        if not sim.available():
+            return _fail("Cannot run a simulation: AmberTools (tleap) is not installed, so "
+                         "no topology can be built. Install it (setup_tools.sh) and ask again.")
+        water = _pick_option(water_model, sim.WATER_MODELS, sim.PROTEIN_FFS[ff]["water"]) \
+            or sim.PROTEIN_FFS[ff]["water"]
+        build = build_amber_system(name, entry, params, ff, water, "octahedron", 12.0,
+                                   min(max(_num(salt_concentration, 0.15), 0.0), 1.0),
+                                   "Na+/Cl-")
+        if not build["ok"]:
+            return _fail(f"tleap failed to build a topology for {name}: "
+                         + ("; ".join(build["errors"][:3]) or "see leap.log"),
+                         {"structure": name})
+        notes.append(f"Built the Amber system ({ff}, {water}, octahedral box, 12 Å buffer): "
+                     f"{build['atoms']:,} atoms, net charge {build['charge']:+.3f}.")
+    else:
+        notes.append(f"Reused the Amber system already built for {name} "
+                     f"({build['atoms']:,} atoms).")
+    job = md_run.start(name, build, a["protocol"], a["picoseconds"], _num(temperature, 300.0),
+                       _num(pressure, 1.0), [c for c, _, _ in params], entry["path"])
+    est = md_run.estimate(build["atoms"], a["protocol"], a["picoseconds"], False)
+    request = st.session_state.get("current_request") or ""
+    analyze = bool(_JOB_WANTS_ANALYSIS.search(request.lower())) or a["protocol"] == "md"
+    st.session_state.setdefault("job_watch", {})[job["id"]] = {
+        "request": request.split(" — clarification:")[0], "analyze": analyze,
+        "notified": False}
+    steps = ("two minimisations (solute restrained, then free)" if a["protocol"] == "minimize"
+             else f"two minimisations, heating to {_num(temperature, 300.0):g} K over "
+                  f"{md_run.HEAT_PS:g} ps, {md_run.EQUIL_PS:g} ps NPT equilibration, "
+                  f"{a['picoseconds']:g} ps production")
+    if asked_ps > md_run.MAX_PS:
+        notes.append(f"{asked_ps:g} ps is longer than this runner's {md_run.MAX_PS:g} ps cap "
+                     f"for local jobs; use setup_amber's files on a cluster for that.")
+    text = (" ".join(notes) + f" Started job {job['id']} ({job['status']}): {steps} of "
+            f"{name} on OpenMM ({est['platform']}). Estimated ~{md_run.human_time(est['seconds'])}. "
+            f"It runs in the background — NOT finished yet; no results exist until it is. "
+            + ("When it finishes I will analyse the trajectory automatically. "
+               if analyze else "")
+            + "Ask 'job status' to check on it.")
+    return _ok(text, {"job_id": job["id"], "status": job["status"], "structure": name,
+                      "protocol": a["protocol"], "picoseconds": a["picoseconds"],
+                      "atoms": build["atoms"], "estimate_s": est["seconds"],
+                      "platform": est["platform"], "summary": text},
+               hints=[f"job_status {job['id']}", f"cancel_job {job['id']}"])
+
+
+def _job_or_latest(job_id: str):
+    job_id = (job_id or "").strip().lower().replace(" ", "")
+    if job_id and re.fullmatch(r"\d+", job_id):
+        job_id = f"job{int(job_id):03d}"
+    return jobs.status(job_id) if job_id else jobs.latest()
+
+
+def tool_job_status(job_id: str = "") -> ToolResult:
+    """One job's state (stage, progress, ETA), or every job's."""
+    if job_id:
+        job = _job_or_latest(job_id)
+        if not job:
+            known = ", ".join(j["id"] for j in jobs.list_jobs()) or "none"
+            return _fail(f"There is no job called '{job_id}'. Jobs: {known}.")
+        found = [job]
+    else:
+        found = [j for j in jobs.list_jobs() if j["status"] != "reserved"][-8:]
+        if not found:
+            return _ok("No jobs have been started.", {"jobs": []})
+    lines = [md_run.describe(j) for j in found]
+    for j in found:
+        if j["status"] in ("failed", "interrupted"):
+            tail = jobs.log_tail(j["id"], 6)
+            if tail:
+                lines.append(f"Last log lines of {j['id']}:\n{tail}")
+    hints = [f"analyze_trajectory {j['id']}" for j in found
+             if j["status"] == "done" and j.get("kind") == "md"][:1]
+    return _ok("\n".join(lines),
+               {"jobs": [{"id": j["id"], "status": j["status"],
+                          "stage": (j.get("progress") or {}).get("stage"),
+                          "eta_s": (j.get("progress") or {}).get("eta_s")} for j in found]},
+               hints=hints)
+
+
+def tool_cancel_job(job_id: str = "") -> ToolResult:
+    job = _job_or_latest(job_id)
+    if not job:
+        return _fail(f"There is no job called '{job_id}'." if job_id else "No jobs to cancel.")
+    if job["status"] not in ("queued", "running"):
+        return _fail(f"{job['id']} is already {job['status']}; nothing to cancel.")
+    job = jobs.cancel(job["id"])
+    return _ok(f"Cancelled {job['id']}. Its files stay in {job['dir']}.",
+               {"job_id": job["id"], "status": job["status"]})
+
+
+def tool_analyze_trajectory(job_id: str = "", ligand: str = "") -> ToolResult:
+    """RMSD, RMSF, and per-ligand pocket retention / H-bonds from a finished MD job."""
+    job = (_job_or_latest(job_id) if job_id
+           else jobs.latest("md", final_only=True) or jobs.latest("md"))
+    if not job:
+        return _fail("No simulation job has been run yet — start one with run_simulation.",
+                     hints=["run_simulation"])
+    if job["status"] in ("queued", "running"):
+        return _fail(f"{md_run.describe(job)}. It has not finished, so there is no "
+                     f"trajectory to analyse yet.", {"job_id": job["id"],
+                                                    "status": job["status"]})
+    if job["status"] != "done":
+        return _fail(f"{md_run.describe(job)} — there are no results to analyse.",
+                     {"job_id": job["id"], "status": job["status"]})
+    md_run.record_rate(job)
+    code = re.sub(r"[^A-Za-z0-9]", "", ligand or "")[:3].upper()
+    try:
+        a = md_run.analyze(job, code)
+    except Exception as e:
+        log.exception("analyze_trajectory %s", job["id"])
+        return _fail(f"Tool error: could not analyse {job['id']}: {e}")
+    lines = md_run.summary_lines(a)
+    text = "\n".join(lines)
+    final = Path(job["dir"]) / "final.pdb"
+    return _ok(text, {**{k: a.get(k) for k in ("job", "structure", "protocol", "frames",
+                                               "simulated_ps", "backbone_rmsd_A", "rmsf_A",
+                                               "ligands", "energy_kcal",
+                                               "residue_numbering")},
+                      "summary": text},
+               files=[str(Path(job["dir"]) / "analysis.json")],
+               hints=[f"load_local {final}"] if final.exists() else None)
+
+
 DEFAULT_REPS = [
     {"type": "cartoon", "selection": "protein", "color": "residueindex",
      "transparency": 0.0, "sid": None},
@@ -2873,6 +3098,9 @@ WRITE_TOOLS = {
     "parameterize_ligand":   r"parameteri[sz]|\bgaff|antechamber|frcmod|mol2|\bcharges?\b|"
                              r"\bamber|tleap|\bmd\b|simulat|oniom|qm/mm",
     "setup_amber":           r"\bamber|tleap|prmtop|\bmd\b|molecular dynamics|simulat",
+    "run_simulation":        r"\bmd\b|molecular dynamics|simulat|minimi[sz]|relax|"
+                             r"trajector|\bps\b|picosecond|\bns\b",
+    "cancel_job":            r"cancel|\bstop|\bkill|abort|terminat",
     "setup_gromacs":         r"gromacs|\bmdp\b|\bgmx\b",
     "setup_rosetta_docking": r"rosetta|\bdock",
     "setup_qm":              r"\bqm\b|quantum|\bdft\b|gaussian|\borca\b|psi4|b3lyp|wb97|"
@@ -2914,6 +3142,8 @@ _WRITE_WHAT = {
     "prepare_structure":     "write a cleaned-up (prepared) copy of the structure",
     "parameterize_ligand":   "write ligand parameter files (mol2/frcmod)",
     "setup_amber":           "write Amber simulation input files",
+    "run_simulation":        "start a simulation job",
+    "cancel_job":            "cancel a running job",
     "setup_gromacs":         "write GROMACS simulation input files",
     "setup_rosetta_docking": "write Rosetta docking input files",
     "setup_qm":              "write a QM input file",
@@ -2949,6 +3179,12 @@ def _confirm_reason(name: str, args: dict, prompt_lower: str) -> str:
             return f"{target} already exists and would be overwritten"
     if mode == "always":
         return "you asked to confirm every write and scene wipe"
+    if name in JOB_TOOLS:
+        # S13: a job costs minutes to hours of this machine; always asked,
+        # with the estimate, even when the request named it.
+        if not re.search(WRITE_TOOLS[name], prompt_lower):
+            return "the request did not ask for it"
+        return "it uses this computer for a while"
     if name not in WRITE_TOOLS:
         return ""
     request = prompt_lower.split(" — clarification:")[0]
@@ -2970,6 +3206,8 @@ def _confirm_question(holds: list) -> tuple:
             what = f"save {pdb} as structures/{args.get('filename') or 'output.pdb'}"
         elif name == "remove_solvent":
             what = f"remove the waters from {pdb} and write {pdb}_no_solvent.pdb"
+        elif name in JOB_TOOLS:
+            what = _job_confirm_text(args)
         parts.append(f"{what} ({reason})")
     tools = ", ".join(dict.fromkeys(h[0] for h in holds))
     overwrite = any("overwritten" in h[2] for h in holds)
@@ -7288,6 +7526,69 @@ TOOLS = [
     },
     {
         "type": "function", "function": {
+            "name": "run_simulation",
+            "description": (
+                "RUN (execute, not just set up) an energy minimisation or a short MD "
+                "simulation here, as a background job with OpenMM: builds the Amber "
+                "system if needed, minimises, heats, equilibrates and runs production. "
+                "Use for 'minimize this', 'run a short MD', 'simulate it for 100 ps', "
+                "'does the ligand stay in the pocket during MD', 'relax the structure'. "
+                "Returns a job id at once; the results come later (analyze_trajectory). "
+                "For input files to run elsewhere use setup_amber instead."
+            ),
+            "parameters": {"type": "object", "properties": {
+                "target": {"type": "string", "description": "structure; empty for the prepared copy or the active one"},
+                "protocol": {"type": "string", "enum": ["md", "minimize"],
+                             "description": "'minimize' = energy minimisation only; 'md' = minimise + heat + equilibrate + production"},
+                "picoseconds": {"type": "number", "description": "production length in ps, default 100, max 10000 (1 ns = 1000 ps)"},
+                "temperature": {"type": "number", "description": "kelvin, default 300"},
+                "pressure": {"type": "number", "description": "bar, default 1"},
+                "force_field": {"type": "string", "enum": ["ff19SB", "ff14SB", "ff15ipq"]},
+                "water_model": {"type": "string", "enum": ["opc", "tip3p", "tip4pew", "spce"]},
+                "salt_concentration": {"type": "number", "description": "molar, default 0.15"}
+            }, "required": []}
+        }
+    },
+    {
+        "type": "function", "function": {
+            "name": "job_status",
+            "description": (
+                "State of background simulation jobs: queued / running (stage, percent, "
+                "time left) / done / failed. Use for 'is the simulation done', 'job "
+                "status', 'how long is left', 'what jobs are running'."
+            ),
+            "parameters": {"type": "object", "properties": {
+                "job_id": {"type": "string", "description": "e.g. job003; empty for all recent jobs"}
+            }, "required": []}
+        }
+    },
+    {
+        "type": "function", "function": {
+            "name": "cancel_job",
+            "description": "Stop a queued or running simulation job ('cancel the simulation', 'kill job002'). Its files are kept.",
+            "parameters": {"type": "object", "properties": {
+                "job_id": {"type": "string", "description": "e.g. job003; empty for the newest job"}
+            }, "required": []}
+        }
+    },
+    {
+        "type": "function", "function": {
+            "name": "analyze_trajectory",
+            "description": (
+                "Analyse a FINISHED simulation job's trajectory: backbone RMSD, per-residue "
+                "RMSF (flexibility during MD), and for each ligand whether it stayed in "
+                "its pocket (ligand RMSD, pocket contacts kept) and its H-bond occupancy. "
+                "Use for 'analyse the trajectory', 'did the ligand stay bound', 'RMSD of "
+                "the MD', 'which residues moved most in the simulation', 'results of the job'."
+            ),
+            "parameters": {"type": "object", "properties": {
+                "job_id": {"type": "string", "description": "e.g. job003; empty for the newest finished job"},
+                "ligand": {"type": "string", "description": "3-letter ligand code; empty for every parameterised ligand"}
+            }, "required": []}
+        }
+    },
+    {
+        "type": "function", "function": {
             "name": "setup_gromacs",
             "description": (
                 "Write GROMACS run-parameter files (em.mdp, nvt.mdp, npt.mdp, md.mdp) "
@@ -8210,6 +8511,11 @@ TOOL_DISPATCH = {
     "membrane_status":   lambda _: tool_membrane_status(),
     "parameterize_ligand":   lambda a: tool_parameterize_ligand(**_known_args(tool_parameterize_ligand, a)),
     "setup_amber":           lambda a: tool_setup_amber(**_known_args(tool_setup_amber, a)),
+    "run_simulation":        lambda a: tool_run_simulation(**_known_args(tool_run_simulation, a)),
+    "job_status":            lambda a: tool_job_status(**_known_args(tool_job_status, a)),
+    "cancel_job":            lambda a: tool_cancel_job(**_known_args(tool_cancel_job, a)),
+    "analyze_trajectory":    lambda a: tool_analyze_trajectory(
+                                 **_known_args(tool_analyze_trajectory, a)),
     "setup_gromacs":         lambda a: tool_setup_gromacs(**_known_args(tool_setup_gromacs, a)),
     "setup_rosetta_docking": lambda a: tool_setup_rosetta_docking(
                                  **_known_args(tool_setup_rosetta_docking, a)),
@@ -8456,6 +8762,14 @@ def _system_prompt() -> str:
         "     a finished run or results exist unless the tool said so. "
         "   - A question about settings ('which force field should I use') is "
         "     answered in words, without calling a setup tool. "
+        "0e3. RUNNING a simulation here — 'minimize this', 'run a short MD', 'does "
+        "   the ligand stay in the pocket during MD': `run_simulation` (protocol "
+        "   'minimize' or 'md', picoseconds from the user, 1 ns = 1000 ps). It "
+        "   builds the system itself — do NOT call setup_amber first. It only "
+        "   STARTS a background job: say it is running with its job id and "
+        "   estimate; never report results it has not produced. 'Is it done' → "
+        "   `job_status`. Results → `analyze_trajectory` (only when job_status "
+        "   says done). 'Write input files to run elsewhere' stays `setup_amber`. "
         "0b. Composition questions — 'what ligands are in this', 'how many residues', "
         "   'what are the cofactors', 'any non-standard residues', 'what is in this "
         "   structure', 'describe it' — are answered by ONE `describe_structure` call. "
@@ -8610,7 +8924,12 @@ TOOL_GROUPS = {
                  r"production run|equilibrat|\d+\s*ns\b|nanosecond",
                  {"parameterize_ligand", "setup_amber", "setup_gromacs",
                   "setup_rosetta_docking", "setup_qm", "setup_oniom",
-                  "prepare_structure", "inspect_preparation"}),
+                  "prepare_structure", "inspect_preparation", "run_simulation"}),
+    "jobs":     (r"\bjobs?\b|minimi[sz]|relax|short md|run (a |the )?(short )?(md|simulation)|"
+                 r"trajector|\bps\b|picosecond|simulation (done|finish|status|result)|"
+                 r"is it (done|finished)|stay\w* (in|bound)|during (the )?(md|simulation)|"
+                 r"cancel|time left|how long",
+                 {"run_simulation", "job_status", "cancel_job", "analyze_trajectory"}),
     "membrane": (r"membrane|bilayer|lipid|popc|pope|cholesterol|embed|orient|opm",
                  {"orient_membrane", "build_membrane", "membrane_status",
                   "add_label", "clear_labels", "list_labels"}),
@@ -8863,6 +9182,8 @@ MEMORY_TOPICS = {
         "inspect_preparation", "prepare_structure", "parameterize_ligand", "setup_amber",
         "setup_gromacs", "setup_rosetta_docking", "setup_qm", "setup_oniom"},
     "membrane": {"orient_membrane", "build_membrane", "membrane_status"},
+    "job jobs run md trajectory minimization rmsd rmsf stayed": {
+        "run_simulation", "analyze_trajectory"},
     "image render figure": {"render_image"},
     "file files saved written": {"save_structure", "remove_solvent"},
 }
@@ -8872,7 +9193,7 @@ MEMORY_TOPICS = {
 MEMORY_SKIP = {"ask_user", "recall", "list_more_tools", "select", "highlight", "show",
                "show_all", "hide", "hide_all", "color", "set_transparency", "zoom", "set_background",
                "add_label", "clear_labels", "list_labels", "clear_superposition",
-               "download_foldseek_database", "undo_last"}
+               "download_foldseek_database", "undo_last", "job_status", "cancel_job"}
 
 MEMORY_LINES = 12          # remembered results shown in the Scene block
 MEMORY_LINE_CHARS = 220    # per line; `recall` has the rest
@@ -9066,6 +9387,8 @@ NUMBER_GATE_EXEMPT = {
     # residue selections.
     "parameterize_ligand", "setup_amber", "setup_gromacs", "setup_rosetta_docking",
     "setup_qm", "setup_oniom",
+    # Jobs (S13): job ids and run settings, no residue selections.
+    "run_simulation", "job_status", "cancel_job", "analyze_trajectory",
 }
 
 # Arguments that are free text or styling, never residue numbers.
@@ -9126,7 +9449,9 @@ def _ambiguity_question(prompt: str) -> str:
     # model superposed a structure onto itself and reported an RMSD of 0.0.
     names_target = (any(t for t in _PDB_TOKEN.findall(prompt) if re.search(r"[A-Za-z]", t))
                     or re.search(r"\b(with|to|against|and|onto|vs\.?|versus)\s+\w", p))
-    if (entry and len(structures()) < 2 and not names_target
+    # An RMSD of a simulation (S13) is over its own frames: nothing to pick.
+    about_md = re.search(r"\b(simulat\w*|md|trajector\w*|jobs?|dynamics|frames?)\b", p)
+    if (entry and len(structures()) < 2 and not names_target and not about_md
             and re.search(r"\b(compare|comparison|superpos|superimpos|align|overlay|rmsd)", p)):
         opts = []
         prof = st.session_state.get("protein_profile")
@@ -9552,6 +9877,8 @@ _PLAN_MARK = {"pending": "☐", "done": "✓", "failed": "✗", "skipped": "–"
 
 def _plan_wanted(prompt: str) -> bool:
     """True when the request reads as PLAN_MIN_ACTIONS or more separate actions."""
+    if prompt.startswith("[job finished]"):     # S13 follow-up: one analysis call
+        return False
     clauses = _PLAN_SPLIT.split(prompt.lower())
     return sum(1 for c in clauses if _PLAN_VERB.search(c)) >= PLAN_MIN_ACTIONS
 
@@ -9816,6 +10143,13 @@ _CRITIC_LIMITS = [
     ({"find_structural_neighbors", "describe_fold"},
      "AlphaFold DB hits are predicted models: calling them experimental or known "
      "structures overclaims."),
+    ({"analyze_trajectory"},
+     "One short MD run (picoseconds to a few ns) checks the starting pose only: stating "
+     "binding affinity, a binding free energy, or that the ligand is stably bound in "
+     "general as fact overclaims."),
+    ({"run_simulation"},
+     "run_simulation only STARTS a job: any RMSD, energy, stability or 'the ligand "
+     "stayed' claim before analyze_trajectory ran is unsupported."),
 ]
 _CRITIC_STOP = {"the", "a", "an", "of", "and", "or", "to", "is", "are", "it", "this", "that",
                 "what", "which", "how", "does", "do", "in", "on", "for", "with", "me", "tell",
@@ -15307,6 +15641,55 @@ def _save_feedback(msg: dict) -> None:
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
+# S13: background jobs in the chat column
+# ═══════════════════════════════════════════════════════════════════════════════
+
+JOB_FOLLOWUP_MARK = "[job finished]"
+
+
+def _job_followup(job: dict, watch: dict) -> dict:
+    """The request sent on the user's behalf when a watched job ends."""
+    if job["status"] == "done":
+        ask = (f"{JOB_FOLLOWUP_MARK} {job['id']} has finished. Do not start another "
+               f"simulation: call analyze_trajectory with job_id {job['id']} and answer my "
+               f"earlier request from its results: “{watch['request']}”")
+        label = f"⏱ {job['id']} finished — analysing the trajectory"
+    else:
+        ask = (f"{JOB_FOLLOWUP_MARK} {job['id']} ended as {job['status']}. Do not start "
+               f"another simulation: call job_status with job_id {job['id']} and tell me "
+               f"what happened.")
+        label = f"⏱ {job['id']} {job['status']}"
+    return {"prompt": ask, "label": label}
+
+
+@st.fragment(run_every=5)
+def _jobs_poll_ui() -> None:
+    """Live job lines; a watched job that ends queues its follow-up request."""
+    watch = st.session_state.get("job_watch") or {}
+    shown = [j for j in jobs.list_jobs()
+             if j["status"] in ("queued", "running") or j["id"] in watch][-4:]
+    for j in shown:
+        prog = j.get("progress") or {}
+        if j["status"] in ("queued", "running"):
+            st.progress(min(max(float(prog.get("fraction") or 0.0), 0.0), 1.0),
+                        text=md_run.describe(j))
+        else:
+            st.caption("⏱ " + md_run.describe(j))
+    if st.session_state.get("clarify") or st.session_state.get("job_followup"):
+        return                              # a pending question is answered first
+    for j in shown:
+        w = watch.get(j["id"])
+        if w and not w["notified"] and j["status"] in jobs.FINAL:
+            w["notified"] = True
+            md_run.record_rate(j)
+            if j["status"] == "cancelled":
+                continue
+            if w["analyze"] or j["status"] != "done":
+                st.session_state.job_followup = _job_followup(j, w)
+                st.rerun()
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
 # UI Layout
 # ═══════════════════════════════════════════════════════════════════════════════
 
@@ -15358,8 +15741,13 @@ with left:
                          use_container_width=True):
                 _clicked = _o["label"]
 
-    if prompt := (st.chat_input("e.g. Load pdb id, color chain A red.") or _clicked):
-        st.session_state.messages.append({"role": "user", "content": prompt})
+    _jobs_poll_ui()
+    _typed = st.chat_input("e.g. Load pdb id, color chain A red.") or _clicked
+    # S13: a finished job's follow-up runs like a typed request.
+    _auto = None if _typed else st.session_state.pop("job_followup", None)
+    if prompt := (_typed or (_auto or {}).get("prompt")):
+        st.session_state.messages.append(
+            {"role": "user", "content": _auto["label"] if _auto else prompt})
         # st.status() renders and updates live during run_agent() — unlike
         # st.spinner, it can carry a running trace of what the agent loop is
         # doing (thinking / running a tool / composing a reply), so the

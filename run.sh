@@ -14,22 +14,30 @@
 # stops the launch — that feature reports "unavailable" inside the app.
 # Install output goes to protein-viz-agent/logs/setup.log.
 #
+# Every launch first pulls the latest code (git pull --ff-only) and restarts
+# itself if run.sh changed.
+#
 # Extras (never needed):  bash run.sh --check     report only, change nothing
 #                         bash run.sh --port 8502 use another port
+#                         bash run.sh --no-update skip the git pull
+#                                                 (or PARORA_NO_UPDATE=1)
 set -u
+ORIG_ARGS=("$@")
 
 cd "$(dirname "$0")"
 ROOT="$(pwd)"
 APP_DIR="$ROOT/protein-viz-agent"
 ENV_NAME="parora"
 CHECK_ONLY=false
+NO_UPDATE="${PARORA_NO_UPDATE:-0}"
 PORT=8501
 while [ $# -gt 0 ]; do
     case "$1" in
         --check)   CHECK_ONLY=true ;;
+        --no-update) NO_UPDATE=1 ;;
         --port)    shift; PORT="${1:-}" ;;
         --port=*)  PORT="${1#--port=}" ;;
-        -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
         *)         echo "Unknown option: $1 — just run: bash run.sh"; exit 1 ;;
     esac
     shift
@@ -90,6 +98,40 @@ finish() {
 }
 
 OS="$(uname -s)"; ARCH="$(uname -m)"
+
+# ── 0. Update the code ───────────────────────────────────────────────────────
+# The server only pulls, never commits, so this is always a fast-forward.
+# Never blocks the launch: on any failure it runs the code it has.
+section "Update"
+if [ "$NO_UPDATE" = 1 ]; then
+    ok "Skipped (--no-update)"
+elif ! command -v git >/dev/null 2>&1 || ! git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1; then
+    warn "Not a git checkout — not updated"
+elif ! git -C "$ROOT" rev-parse --abbrev-ref '@{u}' >/dev/null 2>&1; then
+    warn "Branch $(git -C "$ROOT" rev-parse --abbrev-ref HEAD) has no upstream — not updated"
+elif ! git -C "$ROOT" fetch --quiet 2>>"$SETUP_LOG"; then
+    warn "git fetch failed (offline?) — running the current code"
+else
+    BEHIND=$(git -C "$ROOT" rev-list --count 'HEAD..@{u}')
+    if [ "$BEHIND" = 0 ]; then
+        ok "Up to date ($(git -C "$ROOT" rev-parse --short HEAD))"
+    elif $CHECK_ONLY; then
+        warn "$BEHIND new commit(s) on $(git -C "$ROOT" rev-parse --abbrev-ref '@{u}') (--check: not pulled)"
+    else
+        OLD_HEAD=$(git -C "$ROOT" rev-parse HEAD)
+        if git -C "$ROOT" pull --ff-only --quiet >>"$SETUP_LOG" 2>&1; then
+            ok "Pulled $BEHIND commit(s): $(git -C "$ROOT" rev-parse --short "$OLD_HEAD") → $(git -C "$ROOT" rev-parse --short HEAD)"
+            git -C "$ROOT" log --oneline "$OLD_HEAD..HEAD" | head -5 | sed 's/^/      /'
+            # This script itself changed: run the new one.
+            if ! git -C "$ROOT" diff --quiet "$OLD_HEAD" HEAD -- run.sh; then
+                echo "  → run.sh changed — restarting with the new version"
+                exec bash "$ROOT/run.sh" --no-update ${ORIG_ARGS[@]+"${ORIG_ARGS[@]}"}
+            fi
+        else
+            warn "git pull failed (local changes or diverged branch?) — running the current code; see logs/setup.log"
+        fi
+    fi
+fi
 
 # ═════════════════════════════════════════════════════════════════════════════
 # REQUIRED

@@ -452,5 +452,25 @@
     "grounding": "Call find_contacts(include_water=False, target='HEM and :A', radius=4).",
     "source": "eval:recover-heme-word",
     "added": "2026-10-22"
+  },
+  {
+    "prompt": "minimize this complex and run a short MD, does the ligand stay in the pocket?",
+    "grounding": "One call: run_simulation(protocol='md'). It builds the Amber system itself (no setup_amber) and only STARTS a background job: reply with the job id and the estimate, and say the trajectory will be analysed when it finishes. Do not state any result yet."
+  },
+  {
+    "prompt": "energy minimize the structure",
+    "grounding": "Call run_simulation(protocol='minimize'). It starts a job; report the job id. Not setup_amber, which only writes input files."
+  },
+  {
+    "prompt": "is my simulation finished?",
+    "grounding": "Call job_status() and report its state, stage and time left as returned. Do not call run_simulation or analyze_trajectory unless job_status says done."
+  },
+  {
+    "prompt": "which residues moved the most during the MD run and what was the RMSD",
+    "grounding": "Call analyze_trajectory(). If it says the job has not finished, say so and give its progress; otherwise report the backbone RMSD and the most flexible residues exactly as returned."
+  },
+  {
+    "prompt": "stop the simulation",
+    "grounding": "Call cancel_job() for the newest running job and report that it was cancelled."
   }
 ]

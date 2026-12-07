@@ -1,0 +1,32 @@
+name: interface_report
+title: Chain-interface report
+description: >-
+  The protein-protein interface between two chains: which molecules they
+  are, the residues in contact, the salt bridges and hydrogen bonds across
+  it, and a highlight.
+triggers:
+  - interface[\s-]*(report|analysis|summary|overview)
+  - (analy[sz]e|characteri[sz]e|describe|report on) (the )?(protein[\s-]*protein |chain |dimer |subunit )?interface
+  - (how|where) do (the )?(chains|subunits) (interact|touch|contact)
+params:
+  chain1:
+    default: ""
+    description: first chain id
+  chain2:
+    default: ""
+    description: second chain id
+  chains:
+    default: the two chains (ask the user which, if the structure has more than two)
+steps:
+  - tool: summarize_chains
+    goal: name the molecule of each chain
+  - tool: detect_contacts
+    goal: list the residues in contact between {chains}
+    args: {sel1: "protein and chainID {chain1}", sel2: "protein and chainID {chain2}"}
+  - tool: find_interactions
+    goal: find the salt bridges and hydrogen bonds chain {chain1} makes; report the ones with chain {chain2} as the interface
+    args: {target: "chain {chain1}", types: "salt_bridge, hbond"}
+  - tool: highlight
+    goal: highlight the interface residues
+    args: {target: interactions}
+    depends_on: [3]

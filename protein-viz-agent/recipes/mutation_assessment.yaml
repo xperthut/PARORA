@@ -1,0 +1,44 @@
+name: mutation_assessment
+title: Mutation assessment
+description: >-
+  For one point mutation: the ESM-2 effect score, a ΔΔG when FoldX or
+  Rosetta is installed, how conserved the position is, a highlight, and
+  the literature on that residue.
+triggers:
+  - mutation[\s-]*(assessment|report|workup|work-up|scan|analysis)
+  - (assess|evaluate|characteri[sz]e|work up) (the |this |a )?(mutation|variant|substitution)
+  - variant[\s-]*(assessment|report)
+params:
+  mutation:
+    default: the mutation (ask the user which, if none was named)
+    description: a point mutation, e.g. H92A or B/H92A
+  pos:
+    default: ""
+  mut:
+    default: ""
+  wt:
+    default: ""
+  chain:
+    default: ""
+  site:
+    default: ""
+    description: the residue as a highlight target, e.g. B/92
+steps:
+  - tool: predict_mutation_effect
+    goal: score {mutation} with ESM-2 (a model prediction)
+    args: {residue: "{pos}", mutant: "{mut}", wildtype: "{wt}", chain: "{chain}"}
+  - tool: compute_ddg
+    goal: compute the ΔΔG of {mutation} with FoldX or Rosetta
+    args: {residue: "{pos}", mutant: "{mut}", wildtype: "{wt}", chain: "{chain}"}
+    optional: true
+  - tool: score_conservation
+    goal: score conservation of the chain and report the grade of the mutated position
+    args: {chain: "{chain}"}
+    optional: true
+  - tool: highlight
+    goal: highlight the mutated residue
+    args: {target: "{site}"}
+  - tool: search_literature
+    goal: search the literature for this residue and mutation
+    args: {residue: "{wt}{pos}"}
+    optional: true

@@ -1,0 +1,32 @@
+name: binding_site_report
+title: Binding-site report
+description: >-
+  Pockets, the residues around the bound ligand, the interactions it makes,
+  a highlight of the site and a figure.
+triggers:
+  - binding[\s-]*(site|pocket)[\s-]*(report|analysis|summary|overview)
+  - (characteri[sz]e|analy[sz]e|report on|profile) (the |its |this )?(ligand[\s-]*)?binding[\s-]*(site|pocket)
+  - ligand[\s-]*(site|binding)[\s-]*report
+params:
+  ligand:
+    default: the ligand
+    description: the bound ligand's component code (HEM, BEN, AQ4)
+steps:
+  - tool: find_pockets
+    goal: find the binding pockets and say which one holds {ligand}
+    optional: true
+  - tool: find_contacts
+    goal: list the residues within 4 Å of {ligand}
+    args: {target: "{ligand}"}
+  - tool: find_interactions
+    goal: find the interactions {ligand} makes (H-bonds, salt bridges, stacking, metal)
+    args: {target: "{ligand}"}
+  - tool: highlight
+    goal: highlight the residues that interact with {ligand}
+    args: {target: interactions}
+    depends_on: [3]
+  - tool: render_image
+    goal: render a figure of the binding site
+    args: {quality: draft}
+    depends_on: [4]
+    optional: true

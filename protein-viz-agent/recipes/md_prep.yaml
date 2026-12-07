@@ -1,0 +1,26 @@
+name: md_prep
+title: MD prep (Amber)
+description: >-
+  Check what needs fixing, clean and protonate the structure, then build the
+  solvated Amber system and its run inputs.
+triggers:
+  # Narrow on purpose: "prepare this for Amber" stays one prepare_structure
+  # call (eval prepare-amber); the recipe is for asking for the whole chain.
+  - \bmd[\s-]*prep\b
+  - (full|complete|whole|standard) (md|simulation|amber)[\s-]*(prep|preparation|setup|set[\s-]up)
+  - (get|make) (it|this|the structure) (ready|simulation[\s-]ready) for (md|molecular dynamics|a simulation)
+  - simulation[\s-]*ready
+params:
+  force_field:
+    default: ff19SB
+    description: protein force field
+steps:
+  - tool: inspect_preparation
+    goal: report what must be fixed before simulation (states, altlocs, additives, gaps, ligands)
+  - tool: prepare_structure
+    goal: clean the structure for Amber and add hydrogens
+    args: {profile: amber}
+  - tool: setup_amber
+    goal: build the solvated, neutralised Amber system ({force_field}) and write the run inputs
+    args: {force_field: "{force_field}"}
+    depends_on: [2]

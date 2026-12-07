@@ -1,0 +1,24 @@
+name: structure_overview
+title: Structure overview
+description: >-
+  What the file holds, which molecule each chain is, its fold, where it is
+  flexible (B-factors) and where it could bind something (pockets).
+triggers:
+  - structure[\s-]*overview
+  - (full|complete|general|quick) (overview|report|summary|characteri[sz]ation) of (it|this|the structure|the protein)
+  - (give me|i want) (an |the )?overview
+  - tell me everything about (it|this|the structure)
+steps:
+  - tool: describe_structure
+    goal: report the composition (residues, ligands, ions, waters)
+  - tool: summarize_chains
+    goal: name the molecule of each chain
+  - tool: describe_fold
+    goal: report the fold and secondary-structure topology
+    optional: true
+  - tool: bfactor_summary
+    goal: summarise the B-factors (most and least ordered regions)
+    optional: true
+  - tool: find_pockets
+    goal: find candidate binding pockets
+    optional: true

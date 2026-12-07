@@ -120,6 +120,9 @@ import docking as dk
 import esmfold as ef
 import literature as lit
 
+# S15: workflow recipes — named step lists that become the plan directly.
+import recipes as rcp
+
 # Geometric measurement — distances, angles, contact shells. Reads coordinates
 # from the PDB records directly, so it works without MDAnalysis.
 import measure as mz
@@ -324,6 +327,7 @@ defaults = {
     "request_no":      0,       # chat requests run_agent has handled
     "offered_tools":   [],      # tool schemas offered so far, append-only — see _offer_tools (S10)
     "last_tools":      [],      # tools the previous request ran (S10)
+    "last_workflow":   None,    # previous request's plan / calls, for save_recipe (S15)
     "undo_stack":      [],      # scene before each changing request — see _push_undo (S9)
     # When to ask before acting — see _confirm_reason (S9): "always", "auto"
     # (writes the request did not name) or "never".
@@ -3126,6 +3130,9 @@ WRITE_TOOLS = {
                              r"(would|could|can) .{0,20}\bbind\b",
     "predict_structure":     r"predict|\bfold\b|esmfold|model (this|the|my)|"
                              r"from (the )?sequence",
+    # S15: a recipe file under recipes/user/.
+    "save_recipe":           r"\bsave|remember|\bstore|\bkeep|\brecord|recipe|workflow|"
+                             r"routine|protocol",
 }
 # Tools one batch may run side by side (S12): read-only on the scene, and
 # their time goes to a subprocess (fpocket, Foldseek, DSSP, ESM-2) or HTTP
@@ -9140,6 +9147,53 @@ TOOLS = [
     },
     {
         "type": "function", "function": {
+            "name": "run_recipe",
+            "description": (
+                "Run a saved workflow recipe — a named, fixed list of steps for a common "
+                "expert task: binding_site_report (pockets, ligand contacts, interactions, "
+                "highlight, figure), md_prep (inspect, prepare, Amber system), "
+                "mutation_assessment (ESM-2, ΔΔG, conservation, literature for one "
+                "mutation), structure_overview (composition, chains, fold, B-factors, "
+                "pockets), interface_report (contacts and salt bridges / H-bonds between "
+                "two chains), and the user's own saved recipes ('my standard prep', 'my "
+                "usual workflow', 'the routine', 'the protocol'). Returns the steps; then "
+                "call each step's tool in order. Call with no name to list the recipes."
+            ),
+            "parameters": {"type": "object", "properties": {
+                "name": {"type": "string",
+                         "description": "Recipe name, e.g. 'binding_site_report'; omit to list"},
+                "ligand": {"type": "string",
+                           "description": "Ligand component code the recipe is about, e.g. 'HEM'"},
+                "mutation": {"type": "string",
+                             "description": "Point mutation the user named, e.g. 'H92A' or 'B/H92A'"},
+                "chains": {"type": "string",
+                           "description": "Two chain ids for an interface, e.g. 'A,B'"}
+            }}
+        }
+    },
+    {
+        "type": "function", "function": {
+            "name": "save_recipe",
+            "description": (
+                "Save what the PREVIOUS request did (its plan, or the tools it ran) as a "
+                "named, reusable workflow recipe — 'remember this as my standard prep', "
+                "'save that workflow as kinase_check', 'make this a recipe'. Later the "
+                "user runs it by name or phrase with run_recipe. Only when the user asks to "
+                "save or remember a workflow."
+            ),
+            "parameters": {"type": "object", "properties": {
+                "name": {"type": "string",
+                         "description": "Short name, e.g. 'standard_prep'"},
+                "phrase": {"type": "string",
+                           "description": "The user's own words for it, e.g. 'my standard "
+                                          "prep' — saying it later runs the recipe"},
+                "description": {"type": "string",
+                                "description": "One line on what it does"}
+            }, "required": ["name"]}
+        }
+    },
+    {
+        "type": "function", "function": {
             "name": "download_foldseek_database",
             "description": (
                 "Start downloading the local Foldseek PDB database (~2.2 GB) in the "
@@ -9503,6 +9557,12 @@ TOOL_DISPATCH = {
     "ask_user": lambda a: tool_ask_user(a.get("question", ""), a.get("options") or []),
     "recall":   lambda a: tool_recall(str(a.get("topic", "")), a.get("limit", 5)),
     "list_more_tools": lambda a: tool_list_more_tools(str(a.get("query", ""))),
+    "run_recipe": lambda a: tool_run_recipe(str(a.get("name") or ""), str(a.get("ligand") or ""),
+                                            str(a.get("mutation") or ""),
+                                            str(a.get("chains") or "")),
+    "save_recipe": lambda a: tool_save_recipe(str(a.get("name") or ""),
+                                              str(a.get("phrase") or ""),
+                                              str(a.get("description") or "")),
     # ---------- Analysis tools from analysis_tools.py ----------
     "measure_mda_distance": lambda a: tool_measure_mda_distance(
         a.get("sel1", ""),
@@ -10063,6 +10123,11 @@ TOOL_GROUPS = {
     "undo":     (r"\bundo|\brevert|go back|put (it|that|them) back|the way it was|"
                  r"previous (view|scene|look)",
                  {"undo_last"}),
+    "recipe":   (r"recipe|workflow|routine|protocol|\bmy (standard|usual|normal)\b|"
+                 r"\bthe usual\b|\bas (usual|always)\b|standard (prep|report|analysis)|"
+                 r"\breport\b|overview|assessment|\bmd prep|remember (this|that) as|"
+                 r"save (this|that) as",
+                 {"run_recipe", "save_recipe"}),
 }
 
 # Always offered: asking, loading, the basic view, orientation, memory, and
@@ -10078,11 +10143,19 @@ TOOL_TOP_K = int(os.environ.get("PARORA_TOOL_K", "10"))   # 0 = send every schem
 TOOL_GROUP_BONUS = 0.3
 
 
+# S15: the recipe tools arrive through the "recipe" TOOL_GROUPS regex, not the
+# ranker — their documents shifted the IDF of every other tool and dropped
+# run_simulation from a plan prompt's picks (plan-crambin-sim, qwen2.5:14b).
+_UNRANKED = {"run_recipe", "save_recipe"}
+
+
 @functools.lru_cache(maxsize=1)
 def _tool_ranker() -> DocRanker:
     docs = []
     for t in TOOLS:
         fn = t["function"]
+        if fn["name"] in _UNRANKED:
+            continue
         params = fn.get("parameters", {}).get("properties", {})
         docs.append((fn["name"], fn["name"]))
         docs.append((fn["name"], " ".join(
@@ -10090,7 +10163,7 @@ def _tool_ranker() -> DocRanker:
             + [f"{k} {v.get('description', '')}" for k, v in params.items()])))
     # Example prompts whose grounding names a tool describe it in users' words.
     for ex in all_examples():
-        for name in _tools_named(ex["grounding"]):
+        for name in _tools_named(ex["grounding"]) - _UNRANKED:
             docs.append((name, ex["prompt"]))
     return DocRanker(docs)
 
@@ -10305,7 +10378,8 @@ MEMORY_TOPICS = {
 MEMORY_SKIP = {"ask_user", "recall", "list_more_tools", "select", "highlight", "show",
                "show_all", "hide", "hide_all", "color", "set_transparency", "zoom", "set_background",
                "add_label", "clear_labels", "list_labels", "clear_superposition",
-               "download_foldseek_database", "undo_last", "job_status", "cancel_job"}
+               "download_foldseek_database", "undo_last", "job_status", "cancel_job",
+               "run_recipe"}
 
 MEMORY_LINES = 12          # remembered results shown in the Scene block
 MEMORY_LINE_CHARS = 220    # per line; `recall` has the rest
@@ -10506,6 +10580,8 @@ NUMBER_GATE_EXEMPT = {
     # compute_ddg is deliberately NOT here — its residue number is exactly
     # what the gate is for.
     "dock_ligand", "predict_structure", "search_literature", "score_conservation",
+    # S15: a recipe's name, phrase and description are free text.
+    "save_recipe",
 }
 
 # Arguments that are free text or styling, never residue numbers.
@@ -11000,12 +11076,18 @@ def _plan_wanted(prompt: str) -> bool:
     return sum(1 for c in clauses if _PLAN_VERB.search(c)) >= PLAN_MIN_ACTIONS
 
 
-def _tool_catalog() -> str:
-    """One line per tool — name and the first sentence of its description."""
+def _tool_catalog(recipes: bool = False) -> str:
+    """
+    One line per tool — name and the first sentence of its description. The
+    recipe tools only when the request names a recipe (S15): two more lines in
+    every planning prompt changed qwen2.5:14b's plans for plain requests.
+    """
     lines = []
     for t in TOOLS:
         f = t["function"]
         if f["name"] == "list_more_tools":      # a menu, not a step
+            continue
+        if f["name"] in ("run_recipe", "save_recipe") and not recipes:
             continue
         first = re.split(r"(?<=\.)\s", f.get("description", "").strip(), maxsplit=1)[0]
         lines.append(f"- {f['name']}: {first[:140]}")
@@ -11046,8 +11128,19 @@ def _plan_request(user_prompt: str) -> dict | None:
         "one another. A step that needs a value "
         "the user did not give (a ligand charge, a residue) is still listed; its tool "
         "will ask. Structures already in the Scene need no load step.")
-    user = (f"{_state_block()}\n\nTools:\n{_tool_catalog()}\n\n"
-            f"Request: {user_prompt}")
+    # S15: recipes only when the request names one — every other request's
+    # planning prompt stays byte-identical to S6's (a changed prompt flipped
+    # plan cases on qwen2.5:14b at temperature 0).
+    recipes_text = rcp.catalog() if rcp.match(user_prompt) else ""
+    if recipes_text:
+        system += (
+            " When the request asks for one of the workflow Recipes below by name or as "
+            "a whole ('do a binding site report'), that workflow is ONE step with tool "
+            "run_recipe (goal: 'run the <name> recipe'), not its parts; when the user "
+            "spells out the steps themselves, plan those steps and no recipe.")
+    user = (f"{_state_block()}\n\nTools:\n{_tool_catalog(bool(recipes_text))}\n\n"
+            + (f"Recipes:\n{recipes_text}\n\n" if recipes_text else "")
+            + f"Request: {user_prompt}")
     try:
         response = ollama_client.chat(
             model=MODEL,
@@ -11143,6 +11236,14 @@ def _advance_plan(plan: dict, name: str, result: ToolResult) -> None:
         for s in plan["steps"]:
             if s["status"] == "skipped" and s["note"] == blocked_note:
                 s["status"], s["note"] = "pending", ""
+    elif step.get("optional"):
+        # S15: a recipe's optional step (a missing backend: no FoldX, no
+        # fpocket) is not retried and does not fail the workflow.
+        step["status"] = "skipped"
+        step["note"] = "optional, not available: " + result.summary.splitlines()[0][:110]
+        for s in plan["steps"]:
+            if s["status"] == "pending" and step["n"] in s["deps"]:
+                s["status"], s["note"] = "skipped", blocked_note
     else:
         step["status"], step["note"] = "failed", result.summary.splitlines()[0][:140]
         # A tool the error itself names as the fix ("Call parameterize_ligand
@@ -11190,20 +11291,367 @@ def _plan_follow_up(plan: dict) -> str:
         return head + (
             "Ready now — independent steps; call ALL of these tools together in this "
             "one turn:\n"
-            + "\n".join(f"  step {s['n']} — {s['goal']}"
-                        + (f" (`{s['tool']}`)" if s["tool"] else "") for s in ready)
+            + "\n".join(f"  step {s['n']} — {s['goal']}{_step_hint(s)}" for s in ready)
             + "\nIf a result changes what a later step needs, adapt that step. If a step "
             "cannot be done, say so and why in the final reply — never claim it was done. "
             "Reply in plain text only when every step is done, failed or skipped, "
             "covering each one.")
     return head + (
         f"Next: step {nxt['n']} — {nxt['goal']}"
-        + (f" (expected tool: `{nxt['tool']}`)" if nxt["tool"] else "")
+        f"{_step_hint(nxt, ' (expected tool: `{}`)')}"
         + ". Call the tool for it now; later steps that do not need its result may "
         "run in the same turn. If a result changes what a later step needs, adapt "
         "that step. If a step cannot be done, say so and why in the final reply — "
         "never claim it was done. Reply in plain text only when every step is done, "
         "failed or skipped, covering each one.")
+
+
+# ── Workflow recipes (S15) ───────────────────────────────────────────────────
+# A binding-site report, MD prep or mutation assessment is the same chain of
+# tools every time, and a 7-14B planner gets such a chain wrong more often than
+# it follows a written one. recipes.py loads recipes/*.yaml (and the user's
+# saved ones); a request that names one gets that recipe as its plan with no
+# planning call, its parameters (ligand, mutation, chains) read from the
+# request. A request that also asks for other things goes to the planner,
+# which may make the recipe one `run_recipe` step — run_recipe then splices
+# the recipe's steps into the plan in its place (_splice_recipe).
+
+_PDB_TOKEN = re.compile(r"(?<![\w/])([1-9][A-Za-z0-9]{3})(?![\w/])")
+_NOT_PDB = re.compile(r"\d+(ns|ps|fs|nm|mm|kb|mb|gb|th|st|nd|rd|aa|mer)", re.I)
+
+
+def _recipe_pdb_ids(prompt: str) -> list:
+    """PDB ids written in a prompt ('1crn', '4HHB'), not '20ns' or '3rd'."""
+    return [t.upper() for t in _PDB_TOKEN.findall(prompt)
+            if re.search(r"[A-Za-z]", t) and not _NOT_PDB.fullmatch(t)]
+
+
+def _recipe_values(recipe: dict, prompt: str, ligand: str = "", mutation: str = "",
+                   chains: str = "") -> dict:
+    """
+    The recipe's parameter values from the tool's arguments, else the user's
+    words, else the loaded file. Only values the recipe declares are filled;
+    a missing one keeps its default text and its arg hints are dropped.
+    """
+    params, values = recipe.get("params", {}), {}
+    if "mutation" in params:
+        muts = _stability_mutations(mutation) or _stability_mutations(prompt)
+        if muts:
+            pos, mt, wt, ch = muts[0]
+            # "B/H92A": the chain is before a residue NAME, which
+            # _stability_mutations' "A/45" pattern does not read.
+            cm = re.search(r"\b([A-Za-z])\s*[/:]\s*[A-Za-z]{1,3}" + re.escape(pos) + r"[A-Za-z]{0,3}\b",
+                           f"{mutation} {prompt}")
+            ch = (ch or (cm.group(1) if cm else "")).upper()
+            values.update(pos=pos, mut=mt, wt=wt, chain=ch,
+                          site=f"{ch}/{pos}" if ch else pos,
+                          mutation=f"{ch + '/' if ch else ''}{wt}{pos}{mt}")
+    if "ligand" in params:
+        comps = (structure_summary() or {}).get("components") or []
+        codes = {c["code"].upper() for c in comps if c.get("code")}
+        said = ligand.strip().upper() or next(
+            (w.upper() for w in re.findall(r"\b[A-Za-z0-9]{2,3}\b", prompt)
+             if w.upper() in codes), "")
+        # None named: a binding-site workflow is about the ligand, not the
+        # Ca2+ beside it (3PTB: BEN + CA asked "which one?"). One component
+        # classed ligand (else one cofactor) is it; more → the tool asks.
+        for kind in ("ligand", "cofactor"):
+            if said:
+                break
+            of_kind = [c["code"].upper() for c in comps if c.get("category") == kind]
+            said = of_kind[0] if len(of_kind) == 1 else ""
+        if said:
+            values["ligand"] = said
+    if "chain1" in params:
+        found = re.findall(r"\b([A-Za-z0-9])\b", chains) if chains else []
+        if len(found) < 2:
+            m = re.search(r"\bchains?\s+([A-Za-z0-9])\b\s*(?:and|&|,|/|-|vs\.?|versus|with|to)"
+                          r"\s*(?:chain\s+)?([A-Za-z0-9])\b", prompt, re.I)
+            found = [m.group(1), m.group(2)] if m else []
+        if len(found) < 2:
+            every = [c["chain"] for c in chain_molecules(active_structure())]
+            found = every if len(every) == 2 else []
+        if len(found) >= 2:
+            a, b = found[0].upper(), found[1].upper()
+            values.update(chain1=a, chain2=b, chains=f"chain {a} and chain {b}")
+    return values
+
+
+def _recipe_steps(recipe: dict, values: dict) -> list:
+    """rcp.expand, with a tool this app does not have kept as a worded step."""
+    steps = rcp.expand(recipe, values)
+    for s in steps:
+        s["recipe"] = recipe["name"]
+        if s["tool"] not in TOOL_DISPATCH:
+            _log(f"⚠️ Recipe {recipe['name']}: no tool '{s['tool']}' — kept as a "
+                 "worded step", logging.WARNING)
+            s["tool"], s["args"] = "", {}
+    return steps
+
+
+def _recipe_for_request(prompt: str) -> tuple | None:
+    """
+    (recipe, values, pdb_to_load) when the request is a named recipe and
+    nothing else — a load of one PDB id aside — else None. A request that
+    also asks for other actions ("... then measure 3 to 40") goes to the
+    planner with the recipe named (see _plan_request's hint).
+    """
+    if prompt.startswith("[job finished]") or rcp.is_save_request(prompt):
+        return None
+    hit = rcp.match(prompt)
+    if not hit:
+        return None
+    recipe, (a, b) = hit
+    rest = prompt[:a] + " " + prompt[b:]
+    active = (active_structure() or {}).get("pdb_id", "").upper()
+    ids = _recipe_pdb_ids(prompt)
+    load = next((i for i in ids if i != active), "") if len(set(ids)) == 1 else ""
+    for i in ids:
+        rest = re.sub(rf"\b(?:load|fetch|open|download)?\s*(?:pdb\s*)?{i}\b", " ", rest,
+                      flags=re.I)
+    if len(set(ids)) > 1 or _PLAN_VERB.search(rest.lower()):
+        return None
+    return recipe, _recipe_values(recipe, prompt), load
+
+
+def _recipe_plan(recipe: dict, values: dict, request: str, load: str = "") -> dict:
+    """A recipe as an S6 plan; a PDB id to load first becomes step 1."""
+    steps = _recipe_steps(recipe, values)
+    if load:
+        for s in steps:
+            s["n"] += 1
+            s["deps"] = sorted({1} | {d + 1 for d in s["deps"]})
+        steps.insert(0, {"n": 1, "goal": f"load {load}", "tool": "fetch_structure",
+                         "deps": [], "args": {"pdb_id": load}, "optional": False,
+                         "status": "pending", "note": ""})
+    return {"request": request, "steps": steps, "recipes": [recipe["name"]]}
+
+
+def _refresh_recipe_steps(plan: dict) -> None:
+    """
+    After a structure loads mid-plan, fill the open recipe steps' parameters
+    from the new file — 'binding site report on 3PTB' could not know BEN
+    before 3PTB was loaded. Only pending steps change.
+    """
+    request = plan.get("request", "")
+    for name in plan.get("recipes", []):
+        recipe = rcp.load_recipes().get(name)
+        if not recipe:
+            continue
+        fresh = dict(enumerate(_recipe_steps(recipe, _recipe_values(recipe, request))))
+        mine = [s for s in plan["steps"] if s.get("recipe") == name]
+        for i, s in enumerate(mine):
+            if s["status"] == "pending" and i in fresh and fresh[i]["tool"] == s["tool"]:
+                s["goal"], s["args"] = fresh[i]["goal"], fresh[i]["args"]
+
+
+def _splice_recipe(plan: dict | None, request: str, name: str, steps: list) -> dict:
+    """
+    Put a recipe's steps into the running plan right after the run_recipe
+    step that asked for them (or at the end), renumbered; a later step that
+    keeps its own dependencies, renumbered. No plan yet → the
+    recipe becomes it. A recipe already in the plan is not added twice.
+    """
+    if plan is None:
+        return {"request": request, "steps": [dict(s) for s in steps], "recipes": [name]}
+    if name in plan.get("recipes", []):
+        return plan
+    old = plan["steps"]
+    at = max((i for i, s in enumerate(old) if s["tool"] == "run_recipe"
+              and s["status"] == "done"), default=len(old) - 1)
+    anchor = old[at]["n"] if old else 0
+    head, tail = old[:at + 1], old[at + 1:]
+    shift = len(steps)
+    new = []
+    for s in steps:
+        s = dict(s)
+        s["n"] = anchor + s["n"]
+        s["deps"] = sorted({anchor + d for d in s["deps"]}
+                           | ({anchor} if anchor and old[at]["tool"] == "run_recipe" else set()))
+        new.append(s)
+    # A later step keeps its dependency on the (done) run_recipe step only:
+    # tying it to every recipe step deferred it forever once an optional one
+    # was skipped (no fpocket, no PyMOL).
+    for s in tail:
+        s["n"] += shift
+        s["deps"] = sorted({d + shift if d > anchor else d for d in s["deps"]})
+    plan["steps"] = head + new + tail
+    plan.setdefault("recipes", []).append(name)
+    return plan
+
+
+def _step_hint(s: dict, plain: str = " (`{}`)") -> str:
+    """
+    The tool part of a plan line. A planner step keeps its S6 wording
+    (`plain`, the exact text the eval was tuned on — changing it flipped
+    plan-crambin-six); a recipe step adds its argument hints.
+    """
+    if not s["tool"]:
+        return ""
+    if not s.get("recipe"):
+        return plain.format(s["tool"])
+    args = s.get("args") or {}
+    return (f" (`{s['tool']}`" + (f" with {json.dumps(args)}" if args else "")
+            + (", optional — skip if unavailable" if s.get("optional") else "") + ")")
+
+
+def tool_run_recipe(name: str = "", ligand: str = "", mutation: str = "",
+                    chains: str = "") -> ToolResult:
+    """
+    Expand a workflow recipe into steps (S15). The agent loop splices
+    data['steps'] into the plan, so the steps are then called and ticked like
+    any planned step. No name, or one that is not a recipe → the list.
+    """
+    recipes = rcp.load_recipes()
+    if not recipes:
+        return _fail("No workflow recipes are installed (protein-viz-agent/recipes/).")
+    key = rcp.slug(name)
+    recipe = recipes.get(key)
+    if recipe is None and name.strip():
+        hit = rcp.match(name)
+        recipe = hit[0] if hit else None
+    if recipe is None:
+        head = (f"No recipe called '{name}'. " if name.strip() else "") + "Workflow recipes:"
+        return _ok(f"{head}\n{rcp.catalog()}",
+                   {"recipes": sorted(recipes), "listed": True},
+                   hints=["run_recipe"])
+    request = st.session_state.get("current_request", "")
+    values = _recipe_values(recipe, request, ligand, mutation, chains)
+    steps = _recipe_steps(recipe, values)
+    lines = [f"Recipe {recipe['name']} — {recipe['title']}: {len(steps)} steps. Call each "
+             "step's tool now, in order (independent ones together):"]
+    lines += [f"  {s['n']}. {s['goal']}{_step_hint(s)}" for s in steps]
+    missing = [k for k in recipe.get("params", {}) if k not in values
+               and k in ("ligand", "mutation", "chain1")]
+    if missing:
+        lines.append(f"Not given: {', '.join(missing)} — a step that needs it asks or "
+                     "uses its default; never invent one.")
+    return _ok("\n".join(lines),
+               {"recipe": recipe["name"], "steps": steps, "values": values,
+                "user_recipe": recipe["user"]},
+               hints=sorted({s["tool"] for s in steps if s["tool"]}))
+
+
+# Tools a saved recipe leaves out: asking, recalling, menus and undo are about
+# that one conversation, not the workflow.
+_RECIPE_SKIP = {"ask_user", "recall", "list_more_tools", "undo_last", "run_recipe",
+                "save_recipe", "job_status", "list_structures"}
+
+
+def _generalise_args(args: dict, pdb_id: str) -> dict:
+    """
+    A saved step's argument hints, minus what belonged to that one structure:
+    a string with a residue number or the PDB id is dropped (the number gate
+    would otherwise count an old residue number as the user's), numbers and
+    plain words (profile, quality, force field) are kept.
+    """
+    out = {}
+    for k, v in (args or {}).items():
+        if k in ("pdb_id", "filename", "filepath", "target", "mobile", "reference"):
+            continue
+        if isinstance(v, str) and (re.search(r"\d", v) and k not in ("force_field", "water_model")
+                                   or (pdb_id and pdb_id.lower() in v.lower())):
+            continue
+        out[k] = v
+    return out
+
+
+def tool_save_recipe(name: str, phrase: str = "", description: str = "") -> ToolResult:
+    """
+    Save the previous request's workflow as a user recipe (S15): the calls
+    that succeeded, in order, without the structure-specific arguments, each
+    under its plan step's goal when it had a plan.
+    """
+    last = st.session_state.get("last_workflow")
+    if not last or not (last.get("plan") or last.get("calls")):
+        return _fail("There is no earlier workflow in this session to save — run the steps "
+                     "first, then ask to save them as a recipe.")
+    if not rcp.slug(name):
+        return _fail("A recipe needs a short name, e.g. 'standard_prep'.")
+    pdb_id = last.get("pdb_id", "")
+    # Every PDB id that request touched, so 'load 1CRN' leaves no trace in a goal.
+    ids = {pdb_id.upper()} | {str(a.get("pdb_id", "")).upper() for _, a in last["calls"]}
+    ids.discard("")
+    # What actually ran, in order — not the plan's tool names. A plan step
+    # ticked by an equivalent call hid the call that did the work: "find the
+    # disulfide bonds" was ticked by detect_salt_bridges, and the saved recipe
+    # lost the find_interactions that found them. A plan step lends its goal
+    # (the user's words) to the first call of its tool or tool family.
+    plan_steps = [p for p in ((last.get("plan") or {}).get("steps") or [])
+                  if p.get("status") == "done" and p.get("tool")]
+
+    def _clean_goal(goal: str) -> str:
+        # A residue number belongs to that request: kept, it would pass the
+        # number gate as the user's on another structure. Units stay.
+        goal = re.sub(r"\b\d+\b(?!\s*(?:Å|ns|ps|K\b|%|mM\b))", "?", goal)
+        for i in ids:
+            goal = re.sub(rf"\b{re.escape(i)}\b", "the structure", goal, flags=re.I)
+        return goal
+
+    optional = {p["tool"] for p in plan_steps if p.get("optional")}
+    calls, seen = [], set()
+    for tool, args in last["calls"]:
+        if tool in _RECIPE_SKIP or tool in ("fetch_structure", "add_structure",
+                                             "replace_scene", "load_protein", "load_local"):
+            continue
+        hints = _generalise_args(args, pdb_id)
+        key = f"{tool}:{json.dumps(hints, sort_keys=True, default=str)}"
+        if key not in seen:
+            seen.add(key)
+            calls.append([tool, hints, ""])
+    # Exact tool matches first, then a tool family — else detect_salt_bridges
+    # took "find the disulfide bonds" from the find_interactions that ran after.
+    for exact in (True, False):
+        for c in calls:
+            if c[2]:
+                continue
+            family = {c[0]} if exact else (
+                set().union(*(g for g in _PLAN_EQUIV if c[0] in g)) or {c[0]})
+            hit = next((p for p in plan_steps if p["tool"] in family), None)
+            if hit:
+                plan_steps.remove(hit)
+                c[2] = _clean_goal(hit["goal"])
+    steps = []
+    for tool, hints, goal in calls:
+        if not goal:
+            first = re.split(r"(?<=\.)\s|—", _tool_description(tool), maxsplit=1)[0]
+            goal = first.strip()[:120] or tool.replace("_", " ")
+        steps.append({"tool": tool, "goal": goal, "args": hints, "deps": [],
+                      "optional": tool in optional})
+    # A load is the structure, not the workflow: the recipe runs on whatever
+    # is loaded (or on the PDB id named with it).
+    steps = [s for s in steps if s["tool"] not in ("fetch_structure", "add_structure",
+                                                   "replace_scene", "load_protein",
+                                                   "load_local")]
+    if not steps:
+        return _fail("The previous request ran no steps worth saving (only loading, "
+                     "viewing or asking).")
+    # The description is shown to the model (planner, recipe list): no
+    # residue numbers or ids from that request, just what the steps do.
+    path = rcp.save(name, steps, description or "Saved workflow: " + ", ".join(
+                        dict.fromkeys(s["tool"].replace("_", " ") for s in steps)),
+                    phrase or name.replace("_", " "), last.get("request", ""))
+    said = phrase or name.replace("_", " ")
+    return _ok(f"Saved recipe '{rcp.slug(name)}' ({len(steps)} steps) to {path.name}. "
+               f"Say “{said}” (or run_recipe '{rcp.slug(name)}') to run it again:\n"
+               + "\n".join(f"  {i}. {s['goal']}" for i, s in enumerate(steps, 1)),
+               {"recipe": rcp.slug(name), "steps": [s["tool"] for s in steps],
+                "path": str(path)},
+               files=[str(path)])
+
+
+def _recipe_writes(plan: dict | None) -> set:
+    """Write tools of a recipe's steps that asking for the recipe confirms."""
+    if not plan or not plan.get("recipes") or st.session_state.get(
+            "confirm_before", "auto") != "auto":
+        return set()
+    return {s["tool"] for s in plan["steps"] if s.get("recipe") and s["tool"] in WRITE_TOOLS
+            and s["tool"] not in JOB_TOOLS and s["tool"] != "save_structure"}
+
+
+def _tool_description(name: str) -> str:
+    return next((t["function"].get("description", "") for t in TOOLS
+                 if t["function"]["name"] == name), "")
 
 
 # ── Self-check before answering (S7) ─────────────────────────────────────────
@@ -11325,7 +11773,8 @@ _DECLINE = re.compile(r"\b(cannot|can't|can ?not|could ?n[o']t|unable|failed|not
                       r"(does|do|did)(n't| not) exist|no (such|chain|residue|structure)|"
                       r"not (available|provided|possible|"
                       r"included|listed|known|determin\w*|in the (data|file|results))|"
-                      r"no (data|information|tool|record|way)|does(n't| not) (say|include|"
+                      r"no (data|information|tool|record|way)|no further (analysis|comparison)|"
+                      r"(comparative|reference|typical|average) (data|values?|ranges?) (is|are) not|does(n't| not) (say|include|"
                       r"contain|list|report|give|provide|specify|state|mention|show)|without (experimental|further|"
                       r"additional))\b",
                       re.I)
@@ -11894,6 +12343,7 @@ def run_agent(user_prompt: str, status=None) -> str:
     t0 = time.time()
     before = _scene_snapshot()
     reply = _run_agent_loop(user_prompt, status)
+    _keep_workflow(user_prompt)
     # S10: the next request is offered these again ("now do the same for B").
     st.session_state.last_tools = sorted({e["tool"] for e in st.session_state.get(
         "agent_trace", []) if e.get("status") == "ran"} - {"list_more_tools"})
@@ -11907,6 +12357,26 @@ def run_agent(user_prompt: str, status=None) -> str:
             shown = ", ".join(names[:4]) + (f" and {len(names) - 4} more" if len(names) > 4 else "")
             reply = f"{reply}\n\n_Wrote {shown} — say “undo” (or press ↶ Undo) to discard._"
     return reply
+
+
+def _keep_workflow(user_prompt: str) -> None:
+    """
+    Keep this request's plan and successful calls for save_recipe (S15) —
+    "remember this as my standard prep" saves the request before it. The
+    save request itself, and one that ran nothing, leave the last one alone.
+    """
+    trace = st.session_state.get("agent_trace", [])
+    if any(e.get("tool") in ("save_recipe", "undo_last") for e in trace):
+        return
+    calls = [(e["tool"], dict(e.get("args") or {})) for e in trace
+             if e.get("status") == "ran" and e.get("ok")]
+    plan = st.session_state.get("agent_plan")
+    if not calls:
+        return
+    st.session_state.last_workflow = {
+        "request": user_prompt, "calls": calls,
+        "plan": json.loads(json.dumps(plan, default=str)) if plan else None,
+        "pdb_id": (active_structure() or {}).get("pdb_id", "")}
 
 
 def _run_agent_loop(user_prompt: str, status=None) -> str:
@@ -12113,7 +12583,14 @@ def _run_agent_loop(user_prompt: str, status=None) -> str:
             if s["status"] != "done":
                 s["status"], s["note"], s["tries"] = "pending", "", 0
         _log(f"🗺️ Resuming plan after the answer:\n{_render_plan(plan)}")
-    elif _plan_wanted(user_prompt):
+    elif (recipe_hit := _recipe_for_request(user_prompt)):
+        # S15: a named recipe is the plan — written steps, no planning call.
+        recipe, values, load = recipe_hit
+        plan = _recipe_plan(recipe, values, user_prompt, load)
+        _log(f"📜 Recipe {recipe['name']} {values or ''}:\n{_render_plan(plan)}")
+    elif _plan_wanted(user_prompt) or (not prompt_lower.startswith("[job finished]")
+                                       and not rcp.is_save_request(user_prompt)
+                                       and rcp.match(user_prompt)):
         _progress(status, "Planning the steps…")
         plan = _plan_request(user_prompt)
         if plan:
@@ -12130,10 +12607,11 @@ def _run_agent_loop(user_prompt: str, status=None) -> str:
     if plan:
         done = [s for s in plan["steps"] if s["status"] == "done"]
         plan_block = (
-            "Plan for this request — work through every step in order; steps that do "
+            ("This plan IS the " + ", ".join(plan["recipes"]) + " recipe, already expanded "
+             "— do not call run_recipe; call the steps' tools.\n" if plan.get("recipes") else "")
+            + "Plan for this request — work through every step in order; steps that do "
             "not need an earlier result may run in the same turn:\n"
-            + "\n".join(f"{s['n']}. {s['goal']}"
-                        + (f" [`{s['tool']}`]" if s["tool"] else "")
+            + "\n".join(f"{s['n']}. {s['goal']}{_step_hint(s, ' [`{}`]')}"
                         + (" — ALREADY DONE, do not repeat" if s["status"] == "done" else "")
                         for s in plan["steps"])
             + ("\n\n" if not done else
@@ -12222,6 +12700,10 @@ def _run_agent_loop(user_prompt: str, status=None) -> str:
         _log(f"🧭 Held write(s) {write_hold['tools']}: "
              + ("confirmed" if confirmed_tools else "declined" if declined_tools
                 else "no answer — new request"))
+    # S15: asking for a recipe by name asks for the files its steps write
+    # (the binding-site report's figure, md_prep's topology) — not held for a
+    # Yes / No. Jobs and overwrites are still asked; "always" still asks.
+    confirmed_tools |= _recipe_writes(plan) - declined_tools
 
     # Gate: Foldseek's two costly options are the user's call, never the
     # model's — uploading their coordinates to a third-party server, and a
@@ -12253,7 +12735,10 @@ def _run_agent_loop(user_prompt: str, status=None) -> str:
     critic_first = ("", {})                # The draft and findings that led to a repair
     user_chains = {c.upper() for c in re.findall(r"\bchain\s+([A-Za-z0-9])\b", user_prompt, re.I)}
 
-    for turn in range(MAX_TURNS):
+    # A recipe spliced in by run_recipe raises MAX_TURNS mid-request (S15).
+    for turn in range(PLAN_TURN_CAP):
+        if turn >= MAX_TURNS:
+            break
         _progress(
             status,
             "Thinking…" if turn == 0 else f"Thinking about next step (turn {turn + 1})…",
@@ -12508,7 +12993,7 @@ def _run_agent_loop(user_prompt: str, status=None) -> str:
 
         def _finish_call(slot, name, args, sig, result, tool_ms):
             """Recover, record and remember one dispatched call (in call order)."""
-            nonlocal show_rep_fired
+            nonlocal show_rep_fired, plan, plan_slot, MAX_TURNS
             t0 = time.monotonic()
             # S8: a failure goes down the recovery ladder before the model sees
             # it. What stands afterwards — fixed args, another tool, a question
@@ -12550,6 +13035,23 @@ def _run_agent_loop(user_prompt: str, status=None) -> str:
                 # A step is ticked by the tool it asked for, even when an
                 # equivalent tool answered it (S8).
                 _advance_plan(plan, asked_tool, result)
+                _show_plan()
+            if (plan and plan.get("recipes") and result.ok and name in (
+                    "fetch_structure", "add_structure", "replace_scene", "load_protein",
+                    "load_local")):
+                _refresh_recipe_steps(plan)       # S15: params from the new file
+            if name == "run_recipe" and result.ok and result.data.get("steps"):
+                # S15: the recipe's steps become (part of) the plan, so they
+                # are named, ticked, retried and reported like planned ones.
+                plan = _splice_recipe(plan, user_prompt, result.data["recipe"],
+                                      result.data["steps"])
+                st.session_state.agent_plan = plan
+                MAX_TURNS = max(MAX_TURNS, min(PLAN_TURN_CAP,
+                                               turn + 3 * len(plan["steps"]) + 4))
+                confirmed_tools.update(_recipe_writes(plan) - declined_tools)
+                if plan_slot is None and status is not None:
+                    plan_slot = status.empty()
+                _log(f"📜 Recipe {result.data['recipe']} spliced in:\n{_render_plan(plan)}")
                 _show_plan()
             entry = {"tool": name, "result": result, "args": dict(args),
                      "ms": round(elapsed_ms), "recovery": recovery}
@@ -12793,6 +13295,19 @@ def _run_agent_loop(user_prompt: str, status=None) -> str:
                     "Blocked — use 'show' for representations, 'select' for highlights.")})
                 continue
 
+            # ── No analysis of a job that is only held (S13) ────────────────
+            # qwen called analyze_trajectory in the same turn as the held
+            # run_simulation (eval jobs-md-asks-first): there is no trajectory
+            # until the user says yes and the job ends; the [job finished]
+            # request analyzes it then.
+            if name == "analyze_trajectory" and any(h[0] in JOB_TOOLS for h in holds):
+                _log("🚫 Blocked 'analyze_trajectory' — its job is waiting for the user's Yes / No")
+                tool_results.append({"tool": name, "result": _blocked(
+                    "Blocked — the simulation has not run: it is waiting for the user's "
+                    "confirmation, so there is no trajectory yet. It will be analyzed when "
+                    "the job finishes; do not call analyze_trajectory now.")})
+                continue
+
             # ── Confirm before writing (S9) ─────────────────────────────────
             if name in declined_tools:
                 _log(f"🚫 Blocked '{name}' — the user said no")
@@ -12838,6 +13353,19 @@ def _run_agent_loop(user_prompt: str, status=None) -> str:
                     "Blocked — the user did not ask to download the database. Ask them first.")})
                 continue
 
+            # ── S15: run_recipe for a recipe that is already the plan ───────
+            # qwen2.5:14b called it anyway, a model round trip for nothing.
+            if name == "run_recipe" and plan and plan.get("recipes"):
+                asked = str(args.get("name") or "")
+                hit = rcp.match(asked) if asked else None
+                if not asked or rcp.slug(asked) in plan["recipes"] or (
+                        hit and hit[0]["name"] in plan["recipes"]):
+                    _log(f"⏭ Skipped run_recipe — {plan['recipes']} is already the plan")
+                    tool_results.append({"tool": name, "result": _skipped(
+                        "Skipped — that recipe is already this request's plan. Call the "
+                        "next open step's tool now.")})
+                    continue
+
             # ── Plan: dependencies (S6) ─────────────────────────────────────
             # A step that needs an earlier step's result waits until that step
             # is done: in one batch the model highlighted 'heme_neighbors'
@@ -12847,6 +13375,19 @@ def _run_agent_loop(user_prompt: str, status=None) -> str:
             # blind guess there (setup_amber on '_PREP1CRN') is left to fail
             # and get its retry instead.
             step = _plan_step_for(plan, name) if plan else None
+            if step and step.get("recipe") and step.get("args"):
+                # S15: a recipe step's arg hints come from the user's words and
+                # the file; one the model left out is filled in (qwen2.5:14b
+                # dropped chain 'B' from "B/H92A" and scored chain A).
+                # A generic "the ligand" is replaced too: sent in the same turn
+                # as the load, it was the old hint, before the file named BEN.
+                filled = {k: v for k, v in step["args"].items()
+                          if k not in args or args[k] in ("", None)
+                          or (_GENERIC_LIGAND.fullmatch(str(args[k]).strip())
+                              and not _GENERIC_LIGAND.fullmatch(str(v).strip()))}
+                if filled:
+                    args.update(filled)
+                    _log(f"📜 Filled {name} args from recipe step {step['n']}: {filled}")
             if step:
                 late = [d for d in plan["steps"] if d["n"] in step["deps"] and d["tool"]
                         and d["status"] != "done"]

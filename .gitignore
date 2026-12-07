@@ -118,3 +118,5 @@ rosetta_bin_*
 protein-viz-agent/feedback/
 Proposal/
 hosting/
+# S15 workflow recipes the agent saved for this user ("remember this as ...")
+protein-viz-agent/recipes/user/

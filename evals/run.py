@@ -23,7 +23,8 @@ Case format (one JSON object per line; '#'-lines and blank lines ignored):
 
     id        unique slug
     category  lookup | multistep | plan | ambiguity | destructive | recovery |
-              guardrail | multiturn | selfcheck | parallel | jobs | science
+              guardrail | multiturn | selfcheck | parallel | jobs | science |
+              recipe
     groups    TOOL_GROUPS names the case exercises (coverage report)
     source    "log" (seeded from logs/parora.log) or "synthetic"
     requires  optional: network, fpocket, foldseek, esm, dssp, pymol, amber, openmm,
@@ -241,6 +242,8 @@ class Harness:
         os.environ["PARORA_LOG_DIR"] = str(log_dir)
         # S13 jobs of this run stay with its report (and ids start at job001).
         os.environ.setdefault("PARORA_JOBS_DIR", str(log_dir / "jobs"))
+        # S15 recipes a case saves stay with the report too, not in recipes/user/.
+        os.environ.setdefault("PARORA_RECIPES_DIR", str(log_dir / "recipes"))
         os.environ.setdefault("STREAMLIT_LOGGER_LEVEL", "error")
         os.chdir(APP_DIR)                     # app.py uses ./structures etc.
         sys.path.insert(0, str(APP_DIR))

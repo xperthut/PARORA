@@ -520,5 +520,17 @@
   {
     "prompt": "has anyone studied this mutation before",
     "grounding": "Call search_literature(residue=<the mutation's position>, topic=<'mutation' or the phenotype the user named>). If it returns nothing, say Europe PMC indexes no paper under those terms — not that nothing is known."
+  },
+  {
+    "prompt": "what workflows can you run",
+    "grounding": "Call run_recipe() with no name — it lists the workflow recipes (binding_site_report, md_prep, mutation_assessment, structure_overview, interface_report and the user's saved ones). Name them from its result; do not run one unasked."
+  },
+  {
+    "prompt": "remember this as my standard prep",
+    "grounding": "Call save_recipe(name='standard_prep', phrase='my standard prep') — it saves the PREVIOUS request's steps. Do not re-run those steps. Tell the user the phrase that runs it again."
+  },
+  {
+    "prompt": "save that workflow as kinase check",
+    "grounding": "Call save_recipe(name='kinase_check', phrase='kinase check'). Never call it unless the user asked to save or remember a workflow."
   }
 ]

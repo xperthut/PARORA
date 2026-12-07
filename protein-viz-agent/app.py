@@ -5512,7 +5512,10 @@ def tool_compute_ddg(residue: str, mutant: str = "", wildtype: str = "", chain: 
     ]
     if res.get("repaired"):
         lines.append("The structure was repaired with FoldX RepairPDB first, as FoldX "
-                     "requires for comparable energies.")
+                     "requires for comparable energies"
+                     + (" (reused from this structure's cached repair)."
+                        if res.get("repair_cached") else
+                        " — cached, so further mutations of this structure are much faster."))
     if rsa is not None:
         lines.append(f"Position burial: {rsa:.0%} relative solvent accessibility "
                      f"({'buried' if rsa <= 0.10 else 'exposed' if rsa >= 0.30 else 'partly buried'}"

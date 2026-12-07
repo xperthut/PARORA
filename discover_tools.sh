@@ -221,6 +221,19 @@ fi
 if [ -z "${ROSETTA_DDG_BIN:-}" ] && command -v cartesian_ddg >/dev/null 2>&1; then
     export ROSETTA_DDG_BIN="$(command -v cartesian_ddg)"
 fi
+# A licensed engine the user unpacked beside the repo: FoldX/ and Rosetta/ are
+# gitignored, so this only ever finds what that one user put there. Still no
+# install, and no download -- just the path, so they need not export it.
+if [ -z "${FOLDX_BIN:-}" ]; then
+    _fx="$(find "$_PARORA_ROOT/FoldX" -maxdepth 3 -type f -name 'foldx[0-9]*' -perm -u+x \
+           ! -name '._*' 2>/dev/null | sort | tail -1)"
+    [ -n "$_fx" ] && export FOLDX_BIN="$_fx"
+fi
+if [ -z "${ROSETTA_DDG_BIN:-}" ]; then
+    _rs="$(find "$_PARORA_ROOT/Rosetta" -maxdepth 6 -name 'cartesian_ddg*' \
+           ! -name '._*' 2>/dev/null | sort | tail -1)"
+    [ -n "$_rs" ] && [ -x "$_rs" ] && export ROSETTA_DDG_BIN="$_rs"
+fi
 if [ -n "${FOLDX_BIN:-}" ] || [ -n "${ROSETTA_DDG_BIN:-}" ]; then
     echo "ddG engine found -- FOLDX_BIN=${FOLDX_BIN:-none} ROSETTA_DDG_BIN=${ROSETTA_DDG_BIN:-none}"
 else

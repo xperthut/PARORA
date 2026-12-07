@@ -32,6 +32,7 @@
 #             No Streamlit import; app.py owns caching.
 # =============================================================================
 
+import hashlib
 import os
 import re
 import shutil
@@ -55,6 +56,14 @@ DESTABILIZING = 1.0      # the usual threshold for calling a mutation destabiliz
 FOLDX_RUNS = 3           # BuildModel runs averaged; FoldX's own suggestion
 ROSETTA_ITERATIONS = 3
 
+# RepairPDB dominates the cost of a FoldX run and depends only on the input
+# structure, not on the mutation: 4HHB took 167 s per mutation, ~160 s of it
+# repair, while crambin took 7 s. The repaired file is therefore kept outside
+# the per-run temp dir and reused for every later mutation of the same file.
+# gitignored (it is derived FoldX output, and the licence forbids
+# redistributing anything of FoldX's anyway).
+REPAIR_CACHE = Path("./foldx_repaired")
+
 CONDA_ROOTS = [
     "/opt/anaconda3/envs", "/opt/miniconda3/envs",
     "/opt/homebrew/Caskroom/miniconda/base/envs",
@@ -62,12 +71,42 @@ CONDA_ROOTS = [
     os.path.expanduser("~/mambaforge/envs"), os.path.expanduser("~/miniforge3/envs"),
 ]
 
-_ROSETTA_NAMES = ["cartesian_ddg", "cartesian_ddg.default.macosclangrelease",
+_ROSETTA_NAMES = ["cartesian_ddg",
+                  # The official 3.15 binary bundles ship `static` builds:
+                  # the m1/Mac bundle's bin/ holds only
+                  # cartesian_ddg.static.macosclangrelease (a symlink into
+                  # source/build/...), never a `default` one.
+                  "cartesian_ddg.static.macosclangrelease",
+                  "cartesian_ddg.default.macosclangrelease",
                   "cartesian_ddg.static.linuxgccrelease",
                   "cartesian_ddg.default.linuxgccrelease",
                   "cartesian_ddg.mpi.linuxgccrelease"]
 
+# A licensed engine the user unpacked beside the repo. run.sh and
+# discover_tools.sh look here too, but these finders must as well: without
+# them `streamlit run app.py` by hand (no launcher, so no exported env var)
+# reported both engines missing while run.sh found them. FoldX/ and Rosetta/
+# are gitignored, so this only ever finds what this one user put there — it
+# installs and downloads nothing, which is the whole point of the licensed
+# backends.
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
 _cached = {}
+
+
+def _repo_binaries(folder: str, patterns: list, depth: int = 6) -> list:
+    """Executables matching any glob under a gitignored folder beside the repo."""
+    base = REPO_ROOT / folder
+    if not base.is_dir():
+        return []
+    out = []
+    for pattern in patterns:
+        for d in range(1, depth + 1):
+            for hit in base.glob("/".join(["*"] * (d - 1) + [pattern])):
+                # exFAT/SMB AppleDouble sidecars are not binaries (CLAUDE.md).
+                if not hit.name.startswith("._") and os.access(hit, os.X_OK):
+                    out.append(str(hit))
+    return sorted(set(out))
 
 
 def _env_binaries(pattern: str, names: list) -> list:
@@ -90,6 +129,7 @@ def find_foldx(force_rescan: bool = False):
         return _cached["foldx"]
     candidates = [os.getenv("FOLDX_BIN"), shutil.which("foldx"), shutil.which("FoldX")]
     candidates += _env_binaries("foldx", ["foldx", "FoldX"])
+    candidates += _repo_binaries("FoldX", ["foldx[0-9]*", "foldx", "FoldX"], depth=3)
     _cached["foldx"] = None
     for exe in candidates:
         if not exe or not Path(exe).exists():
@@ -131,6 +171,69 @@ def _parse_foldx_dif(path: Path) -> list:
     return out
 
 
+def _repair_key(src: Path, version: str) -> str:
+    """
+    Cache identity of a repaired structure: which file, as it is now, repaired
+    by which FoldX. mtime + size mean an edited or re-prepared structure
+    (prepare.py rewrites the records in place) is repaired again rather than
+    scored against a stale repair.
+    """
+    st = src.stat()
+    stamp = f"{src.resolve()}|{int(st.st_mtime)}|{st.st_size}|{version}"
+    return hashlib.sha1(stamp.encode()).hexdigest()[:16]
+
+
+def repair_structure(pdb_path: str, timeout: int = 3600,
+                     cache_dir: Path = None) -> tuple:
+    """
+    FoldX RepairPDB output for a structure, from cache when it is already there.
+
+    Returns (ok, message, path, cached). `cached` is True when no FoldX call
+    was needed — app.py reports that, since the first repair of a multi-chain
+    structure costs minutes and every later mutation of it costs seconds.
+    """
+    exe = find_foldx()
+    if exe is None:
+        return False, UNAVAILABLE, None, False
+    src = Path(pdb_path)
+    if not src.exists():
+        return False, f"Structure file not found: {pdb_path}", None, False
+
+    cache = Path(cache_dir) if cache_dir else REPAIR_CACHE
+    key = _repair_key(src, foldx_version() or "unknown")
+    out = cache / f"{src.stem}_{key}_Repair.pdb"
+    if out.exists() and out.stat().st_size > 0:
+        return True, "", out, True
+
+    with tempfile.TemporaryDirectory(prefix="foldx_repair_") as tmp:
+        work = Path(tmp)
+        pdb = work / "input.pdb"
+        pdb.write_text(src.read_text(errors="replace"))
+        _copy_rotabase(work)
+        try:
+            r = subprocess.run([exe, "--command=RepairPDB", f"--pdb={pdb.name}"],
+                               cwd=work, capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return False, f"FoldX RepairPDB timed out after {timeout} s.", None, False
+        fixed = work / "input_Repair.pdb"
+        if not fixed.exists():
+            tail = (r.stderr or r.stdout).strip()[-300:]
+            return False, f"FoldX RepairPDB failed: {tail}", None, False
+        try:
+            cache.mkdir(parents=True, exist_ok=True)
+            shutil.copy(fixed, out)
+        except OSError as exc:        # read-only volume: use it once, uncached
+            return True, f"(repair not cached: {exc})", fixed, False
+    return True, "", out, False
+
+
+def _copy_rotabase(work: Path) -> None:
+    """FoldX 4 needs rotabase.txt beside the structure; FoldX 5 embeds it."""
+    rota = os.getenv("FOLDX_ROTABASE")
+    if rota and Path(rota).exists():
+        shutil.copy(rota, work / "rotabase.txt")
+
+
 def foldx_ddg(pdb_path: str, mutations: list, repair: bool = True,
               runs: int = FOLDX_RUNS, timeout: int = 3600) -> tuple:
     """
@@ -144,10 +247,12 @@ def foldx_ddg(pdb_path: str, mutations: list, repair: bool = True,
                    mutation for independent estimates.
         repair   : Run RepairPDB first (FoldX's own recommendation — the
                    energies are only comparable on a repaired structure).
+                   Cached per structure by `repair_structure`, so only the
+                   first mutation of a file pays for it.
 
     Returns:
         (ok, message, result). result = {ddg, runs: [...], engine, version,
-        repaired}.
+        repaired, repair_cached}.
     """
     exe = find_foldx()
     if exe is None:
@@ -158,24 +263,23 @@ def foldx_ddg(pdb_path: str, mutations: list, repair: bool = True,
     if not src.exists():
         return False, f"Structure file not found: {pdb_path}", {}
 
+    repaired = False
+    repair_cached = False
+    source = src
+    if repair:
+        ok, msg, fixed, repair_cached = repair_structure(str(src), timeout=timeout)
+        if not ok:
+            return False, msg, {}
+        source, repaired = fixed, True
+
     with tempfile.TemporaryDirectory(prefix="foldx_") as tmp:
         work = Path(tmp)
+        # BuildModel writes its output beside the structure it reads, so the
+        # cached repair is copied in rather than mutated in place.
         pdb = work / "input.pdb"
-        pdb.write_text(src.read_text(errors="replace"))
-        rota = os.getenv("FOLDX_ROTABASE")
-        if rota and Path(rota).exists():       # FoldX 4 needs it beside the binary
-            shutil.copy(rota, work / "rotabase.txt")
+        pdb.write_text(source.read_text(errors="replace"))
+        _copy_rotabase(work)
         target = pdb.name
-        repaired = False
-        if repair:
-            r = subprocess.run([exe, "--command=RepairPDB", f"--pdb={pdb.name}"],
-                               cwd=work, capture_output=True, text=True, timeout=timeout)
-            fixed = work / "input_Repair.pdb"
-            if fixed.exists():
-                target, repaired = fixed.name, True
-            elif r.returncode != 0:
-                tail = (r.stderr or r.stdout).strip()[-300:]
-                return False, f"FoldX RepairPDB failed: {tail}", {}
 
         (work / "individual_list.txt").write_text(
             ",".join(_foldx_mutation(*m) for m in mutations).replace(";,", ",") + "\n")
@@ -195,7 +299,8 @@ def foldx_ddg(pdb_path: str, mutations: list, repair: bool = True,
             return False, f"Could not read a ΔΔG from {difs[0].name}.", {}
     return True, "", {"ddg": round(sum(values) / len(values), 2),
                       "runs": [round(v, 2) for v in values], "engine": "FoldX",
-                      "version": foldx_version(), "repaired": repaired}
+                      "version": foldx_version(), "repaired": repaired,
+                      "repair_cached": repair_cached}
 
 
 def foldx_version() -> str:
@@ -223,6 +328,7 @@ def find_rosetta(force_rescan: bool = False):
         for sub in ("bin", "main/source/bin"):
             candidates += [str(Path(home) / sub / n) for n in _ROSETTA_NAMES]
     candidates += _env_binaries("rosetta", _ROSETTA_NAMES)
+    candidates += _repo_binaries("Rosetta", ["cartesian_ddg*"])
     _cached["rosetta"] = None
     for exe in candidates:
         if not exe or not Path(exe).exists() or not os.access(exe, os.X_OK):
@@ -232,21 +338,52 @@ def find_rosetta(force_rescan: bool = False):
     return _cached["rosetta"]
 
 
+def rosetta_database(exe: str = None) -> str:
+    """
+    Rosetta's `database/` directory, or "" if it cannot be found.
+
+    A Rosetta binary run from outside its own tree does not always locate the
+    database on its own, and every protocol dies without it, so it is passed
+    explicitly when found. ROSETTA3_DB wins; otherwise the bundle layout is
+    walked up from the executable — bin/ is a symlink farm into
+    source/build/..., so the real path is resolved first and both
+    `<...>/main/database` and `<...>/database` are tried.
+    """
+    env = os.getenv("ROSETTA3_DB") or os.getenv("ROSETTA_DB")
+    if env and Path(env).is_dir():
+        return env
+    exe = exe or find_rosetta()
+    if not exe:
+        return ""
+    for start in {Path(exe).resolve(), Path(exe).absolute()}:
+        for parent in start.parents:
+            for cand in (parent / "main" / "database", parent / "database"):
+                if (cand / "chemical").is_dir():
+                    return str(cand)
+    return ""
+
+
 def _parse_rosetta_ddg(text: str) -> tuple:
     """
     (ddg_kcal, wt_scores, mut_scores) from cartesian_ddg's .ddg output.
 
-    Each line is 'COMPLEX:   Round<N>: WT_: <total> <term> <value> ...' for
-    the wild type and 'MUT_<pos><aa>:' for the mutant; the ΔΔG is the mean
-    mutant total minus the mean wild-type total, in Rosetta energy units.
+    Each line of the .ddg file is
+    'COMPLEX:   Round1: WT:   -76.255  fa_atr: ... cart_bonded: 51.385' for
+    the wild type and the same with 'MUT_2ALA:' for the mutant (one pair per
+    round). The ΔΔG is the mean mutant total minus the mean wild-type total,
+    in Rosetta energy units.
+
+    The label is 'WT:', not 'WT_:' — checked against real cartesian_ddg
+    3.15 output (2026-12-06); an earlier regex demanding the underscore
+    matched nothing at all and the tool reported "produced no ΔΔG".
     """
     wt, mut = [], []
     for line in text.splitlines():
-        m = re.search(r"(WT_|MUT_\S*?):\s+(-?\d+\.\d+)", line)
+        m = re.search(r"\b(WT|MUT_\S*?):\s+(-?\d+\.\d+)", line)
         if not m:
             continue
         value = float(m.group(2))
-        (wt if m.group(1) == "WT_" else mut).append(value)
+        (wt if m.group(1) == "WT" else mut).append(value)
     if not wt or not mut:
         return None, wt, mut
     reu = sum(mut) / len(mut) - sum(wt) / len(wt)
@@ -290,6 +427,9 @@ def rosetta_ddg(pdb_path: str, mutations: list, iterations: int = ROSETTA_ITERAT
                "-ddg:cartesian", "-ddg:dump_pdbs", "false",
                "-fa_max_dis", "9.0", "-score:weights", "ref2015_cart",
                "-ddg:bbnbrs", "1", "-ignore_unrecognized_res", "-ex1", "-ex2"]
+        db = rosetta_database(exe)
+        if db:
+            cmd += ["-database", db]
         try:
             r = subprocess.run(cmd, cwd=work, capture_output=True, text=True, timeout=timeout)
         except subprocess.TimeoutExpired:

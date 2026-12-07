@@ -45,9 +45,10 @@ protein-viz-agent/foldseek_db/
 # MMseqs2 sequence database (S14.1, ~1.2 GB, built by run.sh/setup_tools.sh)
 protein-viz-agent/mmseqs_db/
 
-# S14 run output: docking poses and predicted models
+# S14 run output: docking poses, predicted models, cached FoldX RepairPDB
 protein-viz-agent/docking/
 protein-viz-agent/predicted/
+protein-viz-agent/foldx_repaired/
 
 # Data files
 *.csv
@@ -105,6 +106,13 @@ evals/reports/
 # whatever it unpacks beside them never enter git. Point FOLDX_BIN at it.
 FoldX/
 foldx*
+
+# Rosetta (S14.4, the other compute_ddg engine): ~14 GB of binaries under a
+# non-commercial licence the user accepts themselves. Never committed; point
+# ROSETTA_DDG_BIN at its cartesian_ddg executable.
+Rosetta/
+rosetta*/
+rosetta_bin_*
 
 # S11 thumbs-up candidates (real user prompts)
 protein-viz-agent/feedback/

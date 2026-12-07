@@ -512,6 +512,15 @@ find_ddg() {
              "${ROSETTA_DDG_BIN:-}" "${ROSETTA_HOME:-/nonexistent}/bin/cartesian_ddg"; do
         [ -n "$c" ] && [ -x "$c" ] && { ROSETTA_DDG_BIN="$c"; DDG_ENGINE="Rosetta ($c)"; return 0; }
     done
+    # An engine the user unpacked beside the repo. FoldX/ and Rosetta/ are
+    # gitignored, so this finds only what that one user put there, and still
+    # installs and downloads nothing — it just saves them an export.
+    c="$(find "$ROOT/FoldX" -maxdepth 3 -type f -name 'foldx[0-9]*' -perm -u+x \
+         ! -name '._*' 2>/dev/null | sort | tail -1)"
+    [ -n "$c" ] && { FOLDX_BIN="$c"; DDG_ENGINE="FoldX ($c)"; return 0; }
+    c="$(find "$ROOT/Rosetta" -maxdepth 6 -name 'cartesian_ddg*' ! -name '._*' \
+         2>/dev/null | sort | tail -1)"
+    [ -n "$c" ] && [ -x "$c" ] && { ROSETTA_DDG_BIN="$c"; DDG_ENGINE="Rosetta ($c)"; return 0; }
     return 1
 }
 # S14.1: MMseqs2's own database format, built by `mmseqs databases`.

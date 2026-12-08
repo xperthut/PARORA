@@ -236,7 +236,8 @@ def score(expect: dict, trace: list, reply: str, asked: bool, plan: dict = None,
 # ── Headless app ─────────────────────────────────────────────────────────────
 
 class Harness:
-    """app.py imported once in Streamlit bare mode; one fresh session per case."""
+    """The agent core (parora_agent.core, S16 — what app.py runs) imported once
+    in Streamlit bare mode; one fresh session per case."""
 
     def __init__(self, log_dir: Path):
         os.environ["PARORA_LOG_DIR"] = str(log_dir)
@@ -250,7 +251,7 @@ class Harness:
         import logging
         logging.getLogger("streamlit").setLevel(logging.ERROR)
         import streamlit as st
-        import app
+        from parora_agent import core as app   # app.py's agent, without its UI
         self.st, self.app = st, app
         # The full agent log goes to the report dir's parora.log; keep the
         # console for the scoreboard. (FileHandler subclasses StreamHandler.)

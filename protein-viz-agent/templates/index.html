@@ -1,16 +1,12 @@
 <!--
   Developer : Methun Kamruzzaman
-  Summary   : PARORA — Single-page chat + 3D viewer UI.
-              Chat panel sends user prompts to the FastAPI /api/chat endpoint
-              and consumes the SSE stream it returns, applying each structured
-              action (load_pdb, add_rep) to the NGL.js stage as it arrives so
-              the 3D viewer updates progressively without a page reload.
-              Representation state is tracked in a repMap (Map) so existing
-              layers are removed before a replacement is added, enabling true
-              in-place updates for color, opacity, and style changes.
-              Avatars (user / bot SVG), gradient bubbles, dot-grid background,
-              and fade-in animations are embedded directly in CSS/JS with no
-              external UI dependencies beyond NGL.js (loaded via CDN).
+  Summary   : PARORA — chat + 3D viewer page for server.py (S16).
+              The chat posts to /api/chat and reads the SSE stream the shared
+              agent (parora_agent.core) produces: status / progress lines while
+              it works, a "scene" event whenever a tool changed what is drawn
+              (the viewer iframe is reloaded from /viewer, the same
+              build_ngl_html() the Streamlit app shows), and the final reply,
+              with the agent's question options as buttons when it asked one.
 -->
 <!DOCTYPE html>
 <html lang="en">
@@ -19,7 +15,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>PARORA</title>
   <link rel="icon" href="/favicon.ico" type="image/x-icon">
-  <script src="https://unpkg.com/ngl@2/dist/ngl.js"></script>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
 
@@ -272,6 +267,16 @@
       flex: 1;
       background: #ffffff;
     }
+    #chat-panel { width: 380px; }
+    #viewer-frame { flex: 1; width: 100%; border: 0; background: #ffffff; }
+    .bubble code { background: #f1f5f9; border-radius: 4px; padding: 0 3px; font-size: 0.78rem; }
+    .msg-row.user .bubble code { background: rgba(255,255,255,0.2); }
+    .trace { font-size: 0.72rem; color: #64748b; margin-top: 6px; border-top: 1px dashed #e2e8f0;
+             padding-top: 4px; white-space: pre-wrap; }
+    .options { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+    .options button { text-align: left; background: #f8fafc; border: 1px solid #cbd5e1;
+                      border-radius: 8px; padding: 4px 8px; font-size: 0.78rem; cursor: pointer; }
+    .options button:hover { border-color: #2563eb; }
   </style>
 </head>
 <body>
@@ -285,196 +290,141 @@
 </header>
 
 <main>
-  <!-- ── Chat panel ── -->
   <div id="chat-panel">
     <div id="messages">
-      <div class="msg-row system"><div class="bubble">Load a structure to begin — e.g. "Load 3pp0"</div></div>
+      <div class="msg-row system"><div class="bubble">Ask in plain language — e.g. "Load 4HHB and show the heme contacts"</div></div>
     </div>
     <div id="input-row">
-      <textarea id="prompt" rows="4" placeholder="e.g. Load insulin, show ATP as ball+stick…"></textarea>
-      <button id="send-btn">Process</button>
+      <textarea id="prompt" rows="4" placeholder="e.g. Load insulin receptor, find pockets, color by conservation…"></textarea>
+      <button id="send-btn">Send</button>
     </div>
-    <button id="reset-btn">⟳ New structure</button>
+    <button id="reset-btn">⟳ Clear scene</button>
   </div>
 
-  <!-- ── NGL viewer ── -->
   <div id="viewer-panel">
     <div id="viewer-toolbar">
-      <span id="status-text"><span class="spinner"></span><span id="status-label"></span></span>
-      <button id="bg-btn">🌙 Dark</button>
+      <span id="status-text"><span class="spinner"></span><span id="status-label">Ready</span></span>
     </div>
     <div id="progress-bar" class="hidden"><div id="progress-fill"></div></div>
-    <div id="viewport"></div>
+    <iframe id="viewer-frame" src="/viewer" title="3D viewer"></iframe>
   </div>
 </main>
 
 <script>
-  // ── NGL stage ─────────────────────────────────────────────────────────────
-  const stage = new NGL.Stage("viewport", { backgroundColor: "white" });
-  window.addEventListener("resize", () => stage.handleResize());
+  const msgs = document.getElementById("messages");
+  const promptEl = document.getElementById("prompt");
+  const sendBtn = document.getElementById("send-btn");
+  const frame = document.getElementById("viewer-frame");
+  let sceneKey = null;
 
-  let comp = null;
-  let bgDark = false;
-  const repMap = new Map();  // "type|selection" → NGL RepresentationComponent
-
-  // ── Background toggle ──────────────────────────────────────────────────────
-  document.getElementById("bg-btn").addEventListener("click", () => {
-    bgDark = !bgDark;
-    stage.setParameters({ backgroundColor: bgDark ? "black" : "white" });
-    document.getElementById("bg-btn").textContent = bgDark ? "☀️ Light" : "🌙 Dark";
-  });
-
-  // ── Status / progress helpers ─────────────────────────────────────────────
-  function setStatus(text) {
-    const el = document.getElementById("status-text");
-    document.getElementById("status-label").textContent = text;
-    el.classList.toggle("busy", !!text);
-    document.getElementById("progress-bar").classList.toggle("hidden", !text);
+  function esc(s) {
+    return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   }
-
-  // ── Apply a single action returned by the agent ───────────────────────────
-  async function applyAction(action) {
-    console.log("applyAction:", action);
-    if (action.action === "load_pdb") {
-      setStatus(`Loading ${action.pdb_id}…`);
-      if (comp) stage.removeComponent(comp);
-      repMap.clear();
-      comp = await stage.loadFile(
-        `https://files.rcsb.org/download/${action.pdb_id}.pdb`
-      );
-      if (!comp) throw new Error(`Failed to load PDB ${action.pdb_id}`);
-      try {
-        const defaultRep = comp.addRepresentation("cartoon", { sele: "protein", color: "spectrum", opacity: 1.0 });
-        repMap.set("cartoon|protein", defaultRep);
-      } catch (e) { console.warn("Default rep failed:", e); }
-      comp.autoView();
-    } else if (action.action === "add_rep") {
-      if (!comp) throw new Error("No structure loaded — load a PDB first.");
-      setStatus(`Updating ${action.type} representation…`);
-      const key = `${action.type}|${action.selection}`;
-      if (repMap.has(key)) {
-        try { comp.removeRepresentation(repMap.get(key)); } catch (e) { console.warn("remove rep failed:", e); }
-        repMap.delete(key);
-      }
-      try {
-        const repr = comp.addRepresentation(action.type, {
-          sele:    action.selection,
-          color:   action.color   || "element",
-          opacity: typeof action.opacity === "number" ? action.opacity : 1.0,
-        });
-        repMap.set(key, repr);
-      } catch (e) { console.warn("NGL rep failed:", action.type, action.selection, e); }
-    }
+  // Just enough Markdown for the agent's replies: **bold**, `code`, line breaks.
+  function md(s) {
+    return esc(s).replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>")
+                 .replace(/`([^`]+)`/g, "<code>$1</code>")
+                 .replace(/\n/g, "<br>");
   }
-
-  // ── Chat ──────────────────────────────────────────────────────────────────
-  const USER_SVG = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 20c0-4.4 3.6-7 8-7s8 2.6 8 7"/></svg>`;
-  const BOT_SVG  = `<svg viewBox="0 0 24 24" width="18" height="18" fill="white" xmlns="http://www.w3.org/2000/svg"><rect x="5" y="8" width="14" height="10" rx="2.5"/><rect x="8" y="5" width="8" height="3" rx="1.2"/><rect x="11" y="2.5" width="2" height="2.5" rx="1"/><circle cx="9.5" cy="13" r="1.6" fill="#7c3aed"/><circle cx="14.5" cy="13" r="1.6" fill="#7c3aed"/><rect x="9.2" y="15.6" width="5.6" height="1" rx="0.5" fill="#7c3aed"/><rect x="2" y="10" width="3" height="4.5" rx="1.2"/><rect x="19" y="10" width="3" height="4.5" rx="1.2"/></svg>`;
-
-  function addMessage(role, text) {
+  function addMsg(role, html) {
     const row = document.createElement("div");
-    row.className = `msg-row ${role}`;
-
-    const bubble = document.createElement("div");
-    bubble.className = "bubble";
-    bubble.textContent = text;
-
-    if (role === "user") {
-      const av = document.createElement("div");
-      av.className = "avatar user-avatar";
-      av.innerHTML = USER_SVG;
-      row.appendChild(bubble);
-      row.appendChild(av);
-    } else if (role === "assistant") {
-      const av = document.createElement("div");
-      av.className = "avatar bot-avatar";
-      av.innerHTML = BOT_SVG;
-      row.appendChild(av);
-      row.appendChild(bubble);
-    } else {
-      row.appendChild(bubble);
-    }
-
-    const box = document.getElementById("messages");
-    box.appendChild(row);
-    box.scrollTop = box.scrollHeight;
+    row.className = "msg-row " + role;
+    const b = document.createElement("div");
+    b.className = "bubble";
+    b.innerHTML = html;
+    row.appendChild(b);
+    msgs.appendChild(row);
+    msgs.scrollTop = msgs.scrollHeight;
+    return b;
+  }
+  function setBusy(on, text) {
+    document.getElementById("status-text").classList.toggle("busy", on);
+    document.getElementById("progress-bar").classList.toggle("hidden", !on);
+    document.getElementById("status-label").textContent = text || (on ? "Working…" : "Ready");
+    sendBtn.disabled = on;
+  }
+  function reloadViewer(key) {
+    if (key === sceneKey) return;
+    sceneKey = key;
+    frame.src = "/viewer?k=" + encodeURIComponent(key || "");
+  }
+  function showOptions(bubble, options) {
+    if (!options || !options.length) return;
+    const box = document.createElement("div");
+    box.className = "options";
+    options.forEach((label, i) => {
+      const btn = document.createElement("button");
+      btn.textContent = (i + 1) + ". " + label;
+      btn.onclick = () => send(label);
+      box.appendChild(btn);
+    });
+    bubble.appendChild(box);
   }
 
-  async function sendMessage() {
-    const ta = document.getElementById("prompt");
-    const btn = document.getElementById("send-btn");
-    const text = ta.value.trim();
+  async function send(text) {
+    text = (text || "").trim();
     if (!text) return;
-
-    ta.value = "";
-    btn.disabled = true;
-    addMessage("user", text);
-    setStatus("Sending to agent…");
-
+    addMsg("user", md(text));
+    promptEl.value = "";
+    setBusy(true);
+    const bubble = addMsg("assistant", "<i>Working…</i>");
+    const trace = document.createElement("div");
+    trace.className = "trace";
+    let reply = null;
     try {
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ prompt: text }),
       });
-
-      if (!res.ok) {
-        addMessage("assistant", `Server error ${res.status}. Check the console.`);
-        return;
-      }
-
-      // Stream SSE events — each action is applied to the viewer as it arrives
       const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-
-      while (true) {
-        const { done, value } = await reader.read();
+      const dec = new TextDecoder();
+      let buf = "";
+      for (;;) {
+        const { value, done } = await reader.read();
         if (done) break;
-
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split("\n");
-        buffer = lines.pop() ?? "";   // keep any incomplete trailing line
-
-        for (const line of lines) {
-          if (!line.startsWith("data: ")) continue;
-          let evt;
-          try { evt = JSON.parse(line.slice(6)); } catch { continue; }
-
-          if (evt.evt === "action") {
-            try {
-              await applyAction(evt);
-            } catch (e) {
-              console.error("Action failed:", evt, e);
-              if (evt.action === "load_pdb") throw e;  // fatal
-            }
-          } else if (evt.evt === "reply") {
-            addMessage("assistant", evt.text);
+        buf += dec.decode(value, { stream: true });
+        let i;
+        while ((i = buf.indexOf("\n\n")) >= 0) {
+          const chunk = buf.slice(0, i); buf = buf.slice(i + 2);
+          if (!chunk.startsWith("data: ")) continue;
+          const ev = JSON.parse(chunk.slice(6));
+          if (ev.evt === "status" || ev.evt === "spinner") setBusy(true, ev.text);
+          else if (ev.evt === "progress") {
+            trace.textContent += (trace.textContent ? "\n" : "") + ev.text;
+            if (!trace.parentNode) bubble.appendChild(trace);
           }
+          else if (ev.evt === "scene") reloadViewer(ev.key);
+          else if (ev.evt === "toast") setBusy(true, ev.text);
+          else if (ev.evt === "reply") reply = ev;
         }
       }
-    } catch (err) {
-      addMessage("assistant", `Error: ${err.message}`);
-    } finally {
-      btn.disabled = false;
-      setStatus("");
+    } catch (e) {
+      reply = { text: "Connection error: " + e };
     }
+    bubble.innerHTML = md((reply && reply.text) || "(no reply)");
+    if (trace.textContent) bubble.appendChild(trace);
+    if (reply) { showOptions(bubble, reply.options); if ("scene" in reply) reloadViewer(reply.scene); }
+    setBusy(false);
+    msgs.scrollTop = msgs.scrollHeight;
   }
 
-  document.getElementById("send-btn").addEventListener("click", sendMessage);
-  document.getElementById("prompt").addEventListener("keydown", e => {
-    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMessage(); }
+  sendBtn.addEventListener("click", () => send(promptEl.value));
+  promptEl.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(promptEl.value); }
   });
-
-  // ── Reset ─────────────────────────────────────────────────────────────────
   document.getElementById("reset-btn").addEventListener("click", async () => {
     await fetch("/api/reset", { method: "POST" });
-    if (comp) { stage.removeComponent(comp); comp = null; }
-    repMap.clear();
-    document.getElementById("messages").innerHTML =
-      '<div class="msg-row system"><div class="bubble">Load a structure to begin — e.g. "Load 3pp0"</div></div>';
+    msgs.innerHTML = "";
+    addMsg("system", "Scene cleared.");
+    sceneKey = null; reloadViewer("");
+  });
+
+  // A reload of the page keeps the session (cookie): replay its chat.
+  fetch("/api/state").then(r => r.json()).then(s => {
+    (s.messages || []).forEach(m => addMsg(m.role, md(m.content)));
+    sceneKey = s.scene;
   });
 </script>
-
 </body>
 </html>

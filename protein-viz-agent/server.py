@@ -245,7 +245,7 @@ async def viewer_event(request: Request):
         with rt.session(sess.state):
             changed = core.apply_viewer_event(event)
             if changed:
-                core.project_autosave()          # S17
+                core.project_autosave_if_changed("viewer")   # S17: saved and logged
             key = _scene_key()
     finally:
         sess.lock.release()

@@ -211,9 +211,9 @@ def _new_project(name: str = "", auto: bool = True) -> dict:
     d.mkdir(parents=True)
     now = time.strftime("%Y-%m-%dT%H:%M:%S")
     meta = {"slug": slug, "name": name, "auto_named": auto, "created": now,
-            "updated": now, "keywords": [], "files": {}}
+            "updated": now, "keywords": [], "files": {}, "rev": 0}
     _write_json(d / "project.json", meta)
-    state.project = {"slug": slug, "name": name}
+    state.project = {"slug": slug, "name": name, "rev": 0}
     _log(f"📁 New project “{name}” ({d})")
     return meta
 
@@ -315,6 +315,11 @@ def save_project(reply: str = None, drop_prompt: str = None, create: bool = True
         if not create or not (state.get("facts") or structures()):
             return None
         meta = _new_project()
+    elif proj.get("rev") is not None and meta.get("rev", 0) != proj["rev"]:
+        # Another session saved this project since this one read it: writing
+        # session.json now would throw its work away (last write wins). Keep
+        # both — this session's state goes to a fork with the history so far.
+        meta = _fork_project(meta)
     d = _project_dir(meta["slug"])
     snap = _snapshot(reply, drop_prompt)
     meta["files"] = _copy_files(d, snap, meta.get("files") or {})
@@ -331,16 +336,39 @@ def save_project(reply: str = None, drop_prompt: str = None, create: bool = True
         "requests": state.get("request_no", 0),
         "facts": len(state.get("facts") or []),
         "model": MODEL,
+        "rev": meta.get("rev", 0) + 1,
     })
     _write_json(d / "session.json", snap)
     _write_json(d / "project.json", meta)
-    state.project = {"slug": meta["slug"], "name": meta["name"]}
+    state.project = {"slug": meta["slug"], "name": meta["name"], "rev": meta["rev"]}
     state["_autosave_sig"] = _snapshot_sig(snap)
+    state["_autosave_keys"] = {k: _snapshot_sig(snap.get(k)) for k in SCENE_KEYS}
     return meta
 
 
-def _snapshot_sig(snap: dict) -> str:
-    """Hash of a snapshot, to tell whether the session changed since it was saved."""
+def _fork_project(old: dict) -> dict:
+    """A new project carrying `old`'s provenance, for a session whose copy of
+    `old` is stale (another session saved it in between)."""
+    src = _project_dir(old["slug"])
+    meta = _new_project(f"{old['name']} (fork)", auto=False)
+    meta["keywords"] = list(old.get("keywords") or [])
+    meta["forked_from"] = old["slug"]
+    try:
+        shutil.copy2(src / "provenance.jsonl", _project_dir(meta["slug"]) / "provenance.jsonl")
+    except OSError:
+        pass
+    msg = (f"Project “{old['name']}” was saved by another session after this one opened "
+           f"it. To keep both, this session now saves to “{meta['name']}”.")
+    log.warning(msg)
+    try:
+        rt.toast(msg, icon="⚠️")
+    except Exception:                                   # noqa: BLE001
+        pass
+    return meta
+
+
+def _snapshot_sig(snap) -> str:
+    """Hash of a snapshot (or one value of it), to tell what changed since the last save."""
     import hashlib
     return hashlib.sha1(json.dumps(snap, sort_keys=True, default=str)
                         .encode("utf-8")).hexdigest()
@@ -356,23 +384,97 @@ def project_autosave(reply: str = None) -> None:
         log.warning("Project autosave failed: %s", e, exc_info=True)
 
 
-def project_autosave_if_changed() -> None:
+def project_autosave_if_changed(source: str = "panel") -> None:
     """
-    Save when the session differs from what was last saved. app.py calls it at
-    the end of every script run, so a toolbar-panel action (which never goes
-    through run_agent) is saved too. A run with nothing new costs one hash.
-    Never raises.
+    Save when the session differs from what was last saved, and log what
+    changed. app.py calls it at the end of every script run, so a toolbar-panel
+    action (which never goes through run_agent) is saved and logged too; a
+    viewer pen edit passes source="viewer". A run with nothing new costs one
+    hash. Never raises.
     """
     if not _projects_on():
         return
     try:
-        sig = _snapshot_sig(_snapshot())
-        if sig == state.get("_autosave_sig"):
+        snap = _snapshot()
+        sig = _snapshot_sig(snap)
+        if sig == state.get("_autosave_sig") and not state.get("_panel_calls"):
             return
+        old = state.get("_autosave_keys") or {}
+        changed = [k for k in SCENE_KEYS if old and k in snap
+                   and _snapshot_sig(snap[k]) != old.get(k)]
         state["_autosave_sig"] = sig          # nothing worth keeping yet: do not retry each run
-        save_project()
+        if save_project():
+            _flush_panel_log(changed, source)
     except Exception as e:                              # noqa: BLE001
         log.warning("Project autosave failed: %s", e, exc_info=True)
+
+
+# ── Toolbar-panel and viewer actions in the provenance log ───────────────────
+# Panels call tool_* functions (and some helpers) directly, never through
+# run_agent, so without this they would change the scene with no record of
+# how. app.py rebinds its own tool_* names to panel_tool(...) wrappers; the
+# agent's calls go through the core modules' names and are not affected.
+
+def panel_tool(name: str, fn):
+    """`fn` (a tool_* function) logged as a toolbar-panel call when it runs."""
+    import inspect
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        sig = None
+    tool = name[5:] if name.startswith("tool_") else name
+
+    @functools.wraps(fn)
+    def run(*a, **kw):
+        t0 = time.time()
+        raw = fn(*a, **kw)
+        try:
+            try:
+                args = dict(sig.bind(*a, **kw).arguments) if sig else {}
+            except TypeError:
+                args = {"args": list(a), **kw}
+            args = json.loads(json.dumps(args, default=str))
+            r = raw if isinstance(raw, ToolResult) else as_tool_result(raw)
+            state.setdefault("_panel_calls", []).append({
+                "tool": tool, "args": args, "status": "ran", "ok": r.ok,
+                "failed": not r.ok, "result": r.summary[:4000],
+                "ms": int((time.time() - t0) * 1000),
+                "data": json.loads(json.dumps(r.data, default=str)),
+                "files": list(r.files), "after_request": state.get("request_no", 0)})
+            n = len(state.get("facts") or [])
+            _remember(tool, args, r)
+            facts = state.get("facts") or []
+            if len(facts) > n:
+                facts[-1]["prompt"] = "(toolbar panel)"
+                facts[-1]["source"] = "panel"
+                state["_panel_calls"][-1]["fact"] = facts[-1]["id"]
+        except Exception as e:                          # noqa: BLE001
+            log.warning("Panel call %s not logged: %s", tool, e)
+        return raw
+    return run
+
+
+def _flush_panel_log(changed: list = None, source: str = "panel") -> None:
+    """Write the pending panel calls (and scene keys changed without one) as one
+    provenance record. Needs a saved project; drops the pending list."""
+    calls = state.get("_panel_calls") or []
+    state["_panel_calls"] = []
+    changed = list(changed or [])
+    if not calls and not changed:
+        return
+    proj = state.get("project")
+    if not proj:
+        return
+    after = min([c["after_request"] for c in calls] or [state.get("request_no", 0)])
+    rec = {"request": after, "source": source, "at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+           "typed": "(viewer edit)" if source == "viewer" else "(toolbar panel action)",
+           "structure": state.get("pdb_id"), "model": None, "plan": None,
+           "calls": calls, "scene_changed": changed if not calls else [], "reply": None}
+    try:
+        with open(_project_dir(proj["slug"]) / "provenance.jsonl", "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec, ensure_ascii=False, default=str) + "\n")
+    except OSError as e:
+        log.warning("Panel provenance not written: %s", e)
 
 
 def _append_provenance(user_prompt: str, reply: str) -> None:
@@ -414,6 +516,7 @@ def _after_request(user_prompt: str, reply: str) -> None:
         return
     try:
         if save_project(reply):
+            _flush_panel_log()                  # panel calls made before this request
             _append_provenance(user_prompt, reply)
     except Exception as e:                              # noqa: BLE001
         log.warning("Project save failed: %s", e, exc_info=True)
@@ -445,9 +548,12 @@ def open_project(slug: str, prompt: str = "") -> ToolResult:
         return _fail(f"Project '{slug}' could not be read from {d}.")
     cur = state.get("project")
     if cur and cur.get("slug") != slug:
-        save_project(drop_prompt=prompt, create=False)
+        if save_project(drop_prompt=prompt, create=False):
+            _flush_panel_log()
     elif not cur:
-        save_project(drop_prompt=prompt)                # keep a fresh session's work too
+        if save_project(drop_prompt=prompt):            # keep a fresh session's work too
+            _flush_panel_log()
+    state["_panel_calls"] = []
     loaded = _dec(snap)
     mapping, restored, missing = {}, [], []
     for orig, e in (meta.get("files") or {}).items():
@@ -466,7 +572,9 @@ def open_project(slug: str, prompt: str = "") -> ToolResult:
         elif k in _TRANSIENT_KEYS:
             state.pop(k, None)
     state.universe = None
-    state.project = {"slug": slug, "name": meta["name"]}
+    meta = _read_json(d / "project.json") or meta      # the save above may have been this one
+    state.project = {"slug": slug, "name": meta["name"], "rev": meta.get("rev", 0)}
+    state["_autosave_sig"] = state["_autosave_keys"] = None
     for s in structures():
         if not Path(s["path"]).is_file():
             missing.append(s["pdb_id"])
@@ -523,9 +631,13 @@ def new_project(name: str = "", prompt: str = "") -> ToolResult:
     """Save the current project, then start an empty session (a named one is
     created now; an unnamed one after its first result)."""
     if state.get("project"):
-        save_project(drop_prompt=prompt, create=False)
+        if save_project(drop_prompt=prompt, create=False):
+            _flush_panel_log()
     elif state.get("facts") or structures():
-        save_project(drop_prompt=prompt)
+        if save_project(drop_prompt=prompt):
+            _flush_panel_log()
+    state["_panel_calls"] = []
+    state["_autosave_sig"] = state["_autosave_keys"] = None
     for k in PROJECT_KEYS:
         if k in defaults:
             state[k] = copy.deepcopy(defaults[k])
@@ -555,7 +667,7 @@ def rename_project(name: str) -> ToolResult:
     meta.update({"name": name, "auto_named": False})
     meta["keywords"] = sorted(set(meta.get("keywords") or []) | {name})
     _write_json(_project_dir(meta["slug"]) / "project.json", meta)
-    state.project = {"slug": meta["slug"], "name": name}
+    state.project = {"slug": meta["slug"], "name": name, "rev": meta.get("rev", 0)}
     return _ok(f"This project is now called **{name}** — saved under "
                f"{_project_dir(meta['slug'])}/. “Continue my {name} analysis” reopens it "
                "in a later session.", {"project": meta["slug"], "name": name})
@@ -618,6 +730,10 @@ _EXPORT_RE = re.compile(
     + r"|(?:please\s+)?export\s+(?:this|the|my|our)\s+" + _P_KIND +
     r"(?:\s+(?:as|in|to)\s+(?:a\s+)?(?:pdf|markdown|md|html)(?:\s+(?:file|report))?)?" + _P_END
     + r"|(?:please\s+)?write\s+(?:it|this|everything)\s+up" + _P_END)
+_REPLAY_RE = re.compile(
+    r"(?:please\s+)?(?:can you\s+|could you\s+)?(?:replay|re-?run|reproduce|re-?check|verify)"
+    r"\s+(?:this|the|my|our)\s+project(?:'s)?(?:\s+steps)?"
+    r"|(?:please\s+)?replay\s+(?:the|this project's|the project's)\s+steps" + _P_END)
 _STOP = {"my", "our", "the", "a", "an", "on", "with", "this", "that", "last", "previous",
          "earlier", "recent", "latest", "old", "other", "of", "for", "from", "yesterday"}
 _LATEST_WORDS = re.compile(r"\b(last|previous|earlier|latest|recent|other|yesterday)\b")
@@ -714,6 +830,8 @@ def _project_command(user_prompt: str):
                       "is also saved after every request.", {"project": meta["slug"]})
                   if meta else _ok("Nothing to save yet — load a structure or ask something "
                                    "first.", {"project": None}))
+    elif _REPLAY_RE.fullmatch(p):
+        tool, result = "replay_project", replay_project()
     elif _EXPORT_RE.fullmatch(p) and not rcp.match(user_prompt):
         fmt = "pdf" if "pdf" in p else "html" if "html" in p else ""
         tool, args = "export_report", {"format": fmt}
@@ -859,11 +977,21 @@ def export_project_report(slug: str = None, fmt: str = "") -> dict:
         L += ["_No request was recorded in this project's provenance log._", ""]
     for r in reqs:
         n = r.get("request")
-        L += [f"### Request {n}", "",
-              f"**Asked** ({str(r.get('at', '')).replace('T', ' ')}): “{r.get('typed', '')}”"]
-        if r.get("as_run") and r["as_run"] != r.get("typed"):
-            L.append(f"  \n**Run as:** “{r['as_run']}”")
-        L.append("")
+        at = str(r.get("at", "")).replace("T", " ")
+        if r.get("source") in ("panel", "viewer"):
+            what = "Viewer edit" if r["source"] == "viewer" else "Toolbar panel action"
+            L += [f"### {what} after request {n}", "",
+                  f"**Done in the app** ({at}), not asked of the model."]
+            if r.get("scene_changed"):
+                L.append("  \nChanged without a tool call: "
+                         + ", ".join(f"`{k}`" for k in r["scene_changed"])
+                         + " — not in steps.json; repeat it by hand to reproduce.")
+            L.append("")
+        else:
+            L += [f"### Request {n}", "", f"**Asked** ({at}): “{r.get('typed', '')}”"]
+            if r.get("as_run") and r["as_run"] != r.get("typed"):
+                L.append(f"  \n**Run as:** “{r['as_run']}”")
+            L.append("")
         calls = r.get("calls") or []
         if calls:
             L.append("**Steps:**")
@@ -889,7 +1017,8 @@ def export_project_report(slug: str = None, fmt: str = "") -> dict:
                         L.append(f"   File: `{p}`")
                 if c.get("ok"):
                     steps.append({"step": len(steps) + 1, "request": n, "tool": c.get("tool"),
-                                  "args": c.get("args") or {}, "structure": r.get("structure")})
+                                  "args": c.get("args") or {}, "structure": r.get("structure"),
+                                  **({"source": r["source"]} if r.get("source") else {})})
             L.append("")
         if r.get("reply"):
             L += ["**Reply:**", "", *("> " + ln if ln.strip() else ">"
@@ -910,9 +1039,11 @@ def export_project_report(slug: str = None, fmt: str = "") -> dict:
         L.append("")
     L += ["## Reproduce", "",
           f"`steps.json` lists the {len(steps)} successful tool call(s) of this project in "
-          "order, with their exact arguments. Run them through PARORA's tools in that order "
-          "(after loading the structure each step names) to reproduce every number above; "
-          "results from the network (RCSB, UniProt, Europe PMC) can change over time.", ""]
+          "order, with their exact arguments. “Replay this project” (or the 📁 Project "
+          "panel's Replay button) runs them again in a separate session and compares every "
+          "number with the one recorded here; steps that write files or start jobs are "
+          "listed, not re-run. Results from the network (RCSB, UniProt, Europe PMC) can "
+          "change over time.", ""]
 
     md = out / "report.md"
     md.write_text("\n".join(L) + "\n", encoding="utf-8")
@@ -975,6 +1106,129 @@ def export_report_result(fmt: str = "") -> ToolResult:
         text += " (" + "; ".join(res["notes"])[:200] + ")"
     files = [res["md"], res["steps"]] + [res[k] for k in ("html", "pdf") if res[k]]
     return _ok(text, {**res}, files=files)
+
+
+# ── Replay ───────────────────────────────────────────────────────────────────
+# Re-run a project's successful calls in a fresh, separate session and check
+# that each one gives the numbers it gave the first time. The open session is
+# not touched. Calls that write files or start jobs are not re-run (they would
+# overwrite the originals); undo cannot be replayed as a step.
+
+_REPLAY_SKIP = set(WRITE_TOOLS) | set(JOB_TOOLS) | {"undo_last", "run_recipe", "save_recipe",
+                                                    "download_foldseek_database", "ask_user",
+                                                    "recall", "list_more_tools"}
+_REPLAY_NETWORK = {"protein_function", "protein_structures", "search_literature",
+                   "search_structures", "find_structural_neighbors", "describe_fold"}
+_NUM_RE = re.compile(r"(?<![\w.])-?\d+(?:\.\d+)?(?![\w.])")
+_NOISE_RE = re.compile(r"\S*/\S+\.\w{2,5}\b|\d+(?:\.\d+)?\s*(?:ms|s|sec|seconds|min|minutes)\b"
+                       r"|\b\d{8}-\d{6}\b")
+
+
+def _replay_numbers(text: str):
+    from collections import Counter
+    return Counter(_NUM_RE.findall(_NOISE_RE.sub(" ", text or "")))
+
+
+def _project_steps(slug: str) -> list:
+    """The successful calls of a project's provenance log, in order, with the
+    result each gave then."""
+    steps = []
+    try:
+        with open(_project_dir(slug) / "provenance.jsonl", encoding="utf-8") as fh:
+            reqs = [json.loads(ln) for ln in fh if ln.strip()]
+    except OSError:
+        return steps
+    for r in reqs:
+        for c in r.get("calls") or []:
+            if c.get("status") == "ran" and c.get("ok") and c.get("tool"):
+                steps.append({"step": len(steps) + 1, "request": r.get("request"),
+                              "tool": c["tool"], "args": c.get("args") or {},
+                              "result": c.get("result") or "",
+                              "source": r.get("source") or "agent"})
+    return steps
+
+
+def replay_project(slug: str = None) -> ToolResult:
+    """Run the project's steps again in a separate session; compare the numbers."""
+    slug = slug or (state.get("project") or {}).get("slug")
+    if not slug:
+        return _fail("No project is open — open one first (“continue my … analysis”), then "
+                     "say “replay this project”.")
+    meta = _read_json(_project_dir(slug) / "project.json") or {}
+    steps = _project_steps(slug)
+    if not steps:
+        return _ok(f"Project **{meta.get('name', slug)}** has no recorded tool call to replay.",
+                   {"project": slug, "steps": 0})
+    g = globals()
+    rows, counts = [], {"same": 0, "differs": 0, "failed": 0, "skipped": 0}
+    sess = rt.SessionDict()
+    with rt.session(sess, lambda *a, **k: None):
+        init_session()
+        state["project"] = None
+        for st_ in steps:
+            tool, args = st_["tool"], st_["args"]
+            # Agent calls carry the schema's argument names (TOOL_DISPATCH takes
+            # them as one dict); panel calls carry the tool_* function's own.
+            direct = g.get(f"tool_{tool}")
+            if st_["source"] in ("panel", "viewer") and callable(direct):
+                fn = lambda a, f=direct: f(**a)                 # noqa: E731
+            else:
+                fn = TOOL_DISPATCH.get(tool)
+            row = {"step": st_["step"], "request": st_["request"], "tool": tool, "args": args,
+                   "source": st_["source"]}
+            if tool in _REPLAY_SKIP or fn is None:
+                row.update(verdict="skipped", why="writes files or starts a job"
+                           if tool in WRITE_TOOLS or tool in JOB_TOOLS
+                           else "not a replayable tool")
+            else:
+                t0 = time.time()
+                try:
+                    raw = fn(args)
+                    r = raw if isinstance(raw, ToolResult) else as_tool_result(raw)
+                except Exception as e:                  # noqa: BLE001
+                    r = _fail(f"{type(e).__name__}: {e}")
+                row["ms"] = int((time.time() - t0) * 1000)
+                if not r.ok:
+                    row.update(verdict="failed", why=r.summary.splitlines()[0][:200]
+                               if r.summary else "failed")
+                else:
+                    old = st_["result"]
+                    new = r.summary[:len(old)] if len(old) >= 790 else r.summary
+                    a, b = _replay_numbers(old), _replay_numbers(new)
+                    if a == b:
+                        row["verdict"] = "same"
+                    else:
+                        row.update(verdict="differs",
+                                   was=sorted((a - b).elements())[:8],
+                                   now=sorted((b - a).elements())[:8])
+                        if tool in _REPLAY_NETWORK:
+                            row["why"] = "network result — the database may have changed"
+            counts[row["verdict"]] += 1
+            rows.append(row)
+    out = _project_dir(slug) / "replay"
+    out.mkdir(exist_ok=True)
+    path = out / f"replay-{time.strftime('%Y%m%d-%H%M%S')}.json"
+    _write_json(path, {"project": slug, "at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                       "model": None, "counts": counts, "steps": rows})
+    lines = [f"Replayed **{meta.get('name', slug)}**: {len(rows)} step(s) — "
+             f"{counts['same']} gave the same numbers, {counts['differs']} differ, "
+             f"{counts['failed']} failed, {counts['skipped']} not re-run. "
+             "Run in a separate session; your open scene is unchanged.", ""]
+    for row in rows:
+        call = f"`{row['tool']}({_md_args(row['args'])})`"
+        if len(call) > 90:
+            call = call[:87] + "…`"
+        v = {"same": "✓ same", "differs": "≠ differs", "failed": "✗ failed",
+             "skipped": "– not re-run"}[row["verdict"]]
+        extra = ""
+        if row["verdict"] == "differs":
+            extra = f" — was {', '.join(row['was']) or '—'}; now {', '.join(row['now']) or '—'}"
+        if row.get("why"):
+            extra += f" ({row['why']})"
+        lines.append(f"{row['step']}. {call} — {v}{extra}")
+    lines += ["", f"Full record: {path}"]
+    return _ok("\n".join(lines), {"project": slug, "counts": counts, "replay": str(path)},
+               files=[str(path)])
 
 
 __all__ = [n for n in list(globals()) if not n.startswith("__")]

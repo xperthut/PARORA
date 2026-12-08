@@ -86,6 +86,14 @@ st.divider()
 from parora_agent.core import *          # noqa: E402,F401,F403
 from parora_agent import core as agent_core  # noqa: E402,F401
 
+# S17: toolbar panels call tool_* functions directly, not through run_agent.
+# Rebind this script's own copies so each panel call is logged in the
+# project's provenance (and S5 facts, and the report's steps.json) like an
+# agent call. The agent's calls use the core modules' names, which stay as
+# they are. Streamlit re-executes this file each run, so this wraps once.
+for _n in [n for n, v in list(globals().items()) if n.startswith("tool_") and callable(v)]:
+    globals()[_n] = panel_tool(_n, globals()[_n])
+
 init_session()
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -139,7 +147,7 @@ def handle_viewer_event(event) -> bool:
 
     changed = apply_viewer_event(event)
     if changed:
-        project_autosave()          # S17: a pen edit is part of the project too
+        project_autosave_if_changed("viewer")   # S17: a pen edit is part of the project too
     return changed
 
 
@@ -2963,12 +2971,15 @@ with left:
             st.session_state.pop("_undo_base", None)
             st.session_state.messages.append({"role": "user", "content": "↶ Undo"})
             st.session_state.messages.append({"role": "assistant", "content": _res.summary})
-            project_autosave()
+            project_autosave_if_changed()
             st.rerun()
     with _b2:
         clear_clicked = st.button("🆕 Clear scene", type="secondary",
                                   use_container_width=True,
-                                  help="Unload every structure and start over")
+                                  help="Unload everything and start a new project — the "
+                                       "current one stays saved. To keep working in this "
+                                       "project with an empty viewer, use 📁 Project → "
+                                       "Clear viewer.")
     st.selectbox(
         "Ask before", ["auto", "always", "never"], key="confirm_before",
         format_func={"auto": "Writes I did not ask for",
@@ -3000,6 +3011,23 @@ with left:
                      help="Markdown (+ HTML/PDF when pandoc is installed): every request, "
                           "tool call, output and figure, and the steps that made each number."):
             st.session_state.proj_report = export_report_result("")
+        if st.button("Replay steps", key="proj_replay", use_container_width=True,
+                     disabled=not _proj,
+                     help="Run this project's tool calls again in a separate session and "
+                          "check each gives the same numbers. Your scene is not touched; "
+                          "steps that write files or start jobs are not re-run."):
+            with st.spinner("Replaying the project's steps…"):
+                _res = replay_project()
+            st.session_state.messages.append({"role": "assistant", "content": _res.summary})
+            st.rerun()
+        if st.button("Clear viewer, keep project", key="proj_clear_view",
+                     use_container_width=True, disabled=not structures(),
+                     help="Unload every structure but stay in this project: results, chat "
+                          "and history are kept. ↶ Undo brings the scene back."):
+            _push_undo("Clear viewer", _scene_snapshot(), [])
+            _res = tool_clear_scene()
+            st.session_state.messages.append({"role": "assistant", "content": _res.summary})
+            st.rerun()
         _rep = st.session_state.get("proj_report")
         if _rep is not None:
             st.caption(_rep.summary)
@@ -3012,9 +3040,10 @@ with left:
                                        mime=_mime, key=f"proj_dl_{_k}",
                                        use_container_width=True)
     if clear_clicked:
-        # S17: save the current project first (a panel change since the last
-        # request would be lost otherwise); the reset then starts a new one.
-        project_autosave()
+        # S17: save (and log) the current project first — a panel change since
+        # the last request would be lost otherwise; the reset starts a new one.
+        project_autosave_if_changed()
+        st.session_state["_autosave_sig"] = st.session_state["_autosave_keys"] = None
         # Reset all session state keys to their defaults, except the setting
         for k, v in defaults.items():
             if k != "confirm_before":

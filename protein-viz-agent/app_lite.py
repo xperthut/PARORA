@@ -10,6 +10,8 @@
 # Run       : streamlit run app_lite.py
 # =============================================================================
 
+from pathlib import Path
+
 import streamlit as st
 
 st.set_page_config(page_title="PARORA Lite", page_icon="🧬", layout="wide")
@@ -30,8 +32,26 @@ core.init_session()
 state = st.session_state
 
 # NGL's Load/Prepare/... menu bar opens app.py's panels, which do not exist
-# here; hide it and keep the navigation controls.
+# here; hide it. The viewer's own pens (label, style, active structure) work:
+# the declared component (viewer_component/, as in app.py) sends their edits
+# back, and core.apply_viewer_event applies them.
 _HIDE_MENUS = "<style>#toolbar{display:none!important}</style>"
+try:
+    _viewer = st.components.v1.declare_component(
+        "parora_viewer", path=str(Path(__file__).parent / "viewer_component"))
+except Exception:                       # directory missing: one-way viewer
+    _viewer = None
+
+
+def _apply_viewer_event(event) -> bool:
+    """A new (not replayed) edit from the viewer; True when the scene changed."""
+    if not isinstance(event, dict) or not isinstance(event.get("n"), int):
+        return False
+    if event["n"] <= state.viewer_seq:  # Streamlit replays the last value
+        return False
+    state.viewer_seq = event["n"]
+    return event.get("kind") != "toolbar_open" and core.apply_viewer_event(event)
+
 
 st.markdown(f"#### 🧬 PARORA Lite  ·  `{MODEL}`")
 left, right = st.columns([1, 2])
@@ -73,7 +93,11 @@ with left:
 
 with right:
     html = core.build_ngl_html()
-    if html:
+    if html and _viewer is not None:
+        if _apply_viewer_event(_viewer(html=_HIDE_MENUS + html, height=700,
+                                       key="ngl_viewer", default=None)):
+            st.rerun()
+    elif html:
         st.components.v1.html(_HIDE_MENUS + html, height=700, scrolling=False)
     else:
         st.info("No structure loaded yet — ask for one, e.g. “Load 4HHB”.")

@@ -420,6 +420,38 @@
     sceneKey = null; reloadViewer("");
   });
 
+  // The viewer's menu bar opens panels in app.py; here a pick becomes a
+  // starter request in the chat box, finished and sent by the user.
+  const STARTERS = {
+    "Load|Loaded": "List the loaded structures",
+    "Load|Find by protein name": "Find structures of ",
+    "Prepare|": "Prepare this structure for simulation",
+    "Style|Representations": "Show ",
+    "Style|Labels": "Label ",
+    "Style|Ray-traced figure": "Render a ray-traced image of the current view",
+    "Analyze|Measure": "Measure the distance between ",
+    "Analyze|Interactions": "Find the interactions of the ligand",
+    "Analyze|Highlight": "Highlight ",
+    "Analyze|Summary": "Describe this structure",
+    "Analyze|Sequence": "List the residues of chain ",
+    "Simulate|MD · Amber": "Set up an Amber MD system for this structure",
+    "Simulate|MD · GROMACS": "Write GROMACS run files for this structure",
+    "Simulate|MD · Rosetta": "Set up Rosetta docking for this structure",
+    "Simulate|QM": "Set up a QM calculation for the region around ",
+    "Simulate|QM/MM": "Set up an ONIOM QM/MM model for this structure",
+    "Simulate|Membrane": "Embed this protein in a membrane",
+  };
+  window.addEventListener("message", (e) => {
+    if (e.origin !== location.origin || !e.data || !e.data.parora) return;
+    const m = e.data;
+    if (m.parora === "scene") reloadViewer(m.key);
+    else if (m.parora === "busy") setBusy(true, "Still working — try that edit again when the reply is in");
+    else if (m.parora === "toolbar") {
+      const text = STARTERS[m.top + "|" + (m.sub || "")];
+      if (text) { promptEl.value = text; promptEl.focus(); }
+    }
+  });
+
   // A reload of the page keeps the session (cookie): replay its chat.
   fetch("/api/state").then(r => r.json()).then(s => {
     (s.messages || []).forEach(m => addMsg(m.role, md(m.content)));

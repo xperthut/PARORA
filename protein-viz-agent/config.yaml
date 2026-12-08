@@ -28,11 +28,16 @@ defaults:
   num_ctx: 16384
   keep_alive: 30m
 
+# S16: server.py and app_lite.py run the same 78-tool agent as app.py, so
+# they get the same model. The old 3-tool agents ran on qwen2.5:7b and
+# llama3.2; a 3B model with the full tool set is not usable. To try another
+# model on the real loop, override one entry point (PARORA_MODEL_APP_LITE)
+# and score it with `evals/run.py --model <name>` first.
 server:
-  model: qwen2.5:7b
+  model: qwen2.5:14b
 
 app_lite:
-  model: llama3.2:latest
+  model: qwen2.5:14b
 
 # app.py: qwen2.5:14b chosen by the S2 benchmark (suggestion.txt, 2026-09-28):
 # evals/run.py 97.2% vs 92.5% for 7b, median 6.2 s/turn, ~12 GB loaded.

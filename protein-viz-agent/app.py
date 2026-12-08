@@ -130,99 +130,14 @@ def handle_viewer_event(event) -> bool:
     st.session_state.viewer_seq = seq
 
     kind = event.get("kind", "")
-    entry = find_structure(event.get("sid", "")) or active_structure()
-
-    if kind == "add_label":
-        st.session_state.label_msg = tool_add_label(
-            event.get("text", ""), event.get("target", ""),
-            entry["pdb_id"] if entry else "",
-            event.get("color", "yellow"), float(event.get("offset", 0) or 0))
-        return True
-
-    if kind == "edit_label":
-        for a in st.session_state.annotations:
-            if a["id"] == event.get("id"):
-                text = (event.get("text") or "").strip()
-                if text:
-                    a["text"] = text
-                if event.get("color"):
-                    a["color"] = LABEL_COLORS.get(event["color"], a["color"])
-                return True
-        return False
-
-    if kind == "delete_label":
-        before = len(st.session_state.annotations)
-        st.session_state.annotations = [
-            a for a in st.session_state.annotations if a["id"] != event.get("id")]
-        return len(st.session_state.annotations) != before
-
-    if kind == "set_active":
-        target = find_structure(event.get("sid", ""))
-        if target and target["sid"] != st.session_state.active_sid:
-            st.session_state.active_sid = target["sid"]
-            _sync_active()
-            return True
-        return False
-
-    if kind == "active_only":
-        want = bool(event.get("value"))
-        if want != st.session_state.active_only:
-            st.session_state.active_only = want
-            return True
-        return False
-
-    if kind == "toggle_structure":
-        target = find_structure(event.get("sid", ""))
-        if target:
-            target["visible"] = not target.get("visible", True)
-            return True
-        return False
-
-    if kind == "set_style":
-        if not entry:
-            return False
-        sele = resolve_selection(event.get("selection", "all") or "all")
-        rep_type = event.get("rep_type", "cartoon")
-        if rep_type not in NGL_REP_TYPES:
-            rep_type = "cartoon"
-        scope = entry["sid"] if event.get("scope", "active") == "active" else "*"
-        # Replace any layer of the same type on the same selection and scope,
-        # so repeatedly nudging a slider does not stack up duplicate layers.
-        # A layer that applies to everything is spelled None, "" or "*"
-        # depending on where it came from; rep_applies_to treats all three the
-        # same, so matching here has to as well.
-        def _same_scope(rep):
-            a = rep.get("sid") or "*"
-            return (a if a != "" else "*") == scope
-        st.session_state.representations = [
-            r for r in st.session_state.representations
-            if not (r["type"] == rep_type and r["selection"] == sele and _same_scope(r))
-        ]
-        st.session_state.representations.append({
-            "id": uuid.uuid4().hex[:8],
-            "type": rep_type,
-            "selection": sele,
-            "color": event.get("color", "residueindex"),
-            "transparency": max(0.0, min(1.0, float(event.get("transparency", 0) or 0))),
-            "visible": True,
-            "sid": scope,
-        })
-        return True
-
-    if kind == "toolbar_open":
+    if kind == "toolbar_open":       # opens a panel: Streamlit-only
         pane = (event.get("top"), event.get("sub"))
         if pane in TOOLBAR_DISPATCH and st.session_state.toolbar_open != pane:
             st.session_state.toolbar_open = pane
             return True
         return False
 
-    if kind == "toggle_bg":
-        st.session_state.background = (
-            "white" if st.session_state.background == "black" else "black")
-        return True
-
-    return False
-
+    return apply_viewer_event(event)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

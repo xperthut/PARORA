@@ -194,11 +194,29 @@ async def chat(request: Request):
     return _with_cookie(resp, sid)
 
 
-# The NGL toolbar's Load/Prepare/... menus open Streamlit panels; there are
-# none here, so the menu bar is hidden. Navigation controls stay.
+# window.paroraEmit is the bridge build_ngl_html()'s pens post through (app.py
+# gets it from viewer_component/). Here an edit (label, style, active
+# structure, background) goes to /api/viewer_event and the parent page reloads
+# the viewer when the scene changed; a Load/Prepare/... menu pick, which opens
+# a panel in app.py, asks the parent page to put a starter request in the chat.
 _VIEWER_PAGE = """<!DOCTYPE html><html><head><meta charset="utf-8">
-<style>html,body{margin:0;padding:0;background:transparent}#toolbar{display:none!important}
-#wrap{height:calc(100vh - 2px)!important}</style></head><body>__BODY__</body></html>"""
+<style>html,body{margin:0;padding:0;background:transparent}
+#wrap{height:calc(100vh - 2px)!important}</style>
+<script>
+window.paroraEmit = function (o) {
+  if (o.kind === "toolbar_open") {
+    parent.postMessage({parora: "toolbar", top: o.top, sub: o.sub}, location.origin);
+    return;
+  }
+  fetch("/api/viewer_event", {method: "POST",
+        headers: {"Content-Type": "application/json"}, body: JSON.stringify(o)})
+    .then(function (r) { return r.json(); })
+    .then(function (r) {
+      if (r.busy) { parent.postMessage({parora: "busy"}, location.origin); }
+      else if (r.changed) { parent.postMessage({parora: "scene", key: r.scene}, location.origin); }
+    });
+};
+</script></head><body>__BODY__</body></html>"""
 
 _VIEWER_EMPTY = ("<div style='font-family:sans-serif;color:#64748b;padding:2rem'>"
                  "No structure loaded yet — ask for one, e.g. “Load 4HHB”.</div>")
@@ -210,6 +228,22 @@ async def viewer(request: Request):
     with rt.session(sess.state):
         html = core.build_ngl_html() or _VIEWER_EMPTY
     return _with_cookie(HTMLResponse(_VIEWER_PAGE.replace("__BODY__", html)), sid)
+
+
+@app.post("/api/viewer_event")
+async def viewer_event(request: Request):
+    """One edit made inside the viewer (core.apply_viewer_event)."""
+    sid, sess = _get_session(request)
+    event = await request.json()
+    if not sess.lock.acquire(blocking=False):     # the agent is mid-request
+        return _with_cookie(JSONResponse({"changed": False, "busy": True}), sid)
+    try:
+        with rt.session(sess.state):
+            changed = core.apply_viewer_event(event)
+            key = _scene_key()
+    finally:
+        sess.lock.release()
+    return _with_cookie(JSONResponse({"changed": changed, "scene": key}), sid)
 
 
 @app.post("/api/reset")

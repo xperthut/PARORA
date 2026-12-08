@@ -402,6 +402,18 @@
     } catch (e) {
       reply = { text: "Connection error: " + e };
     }
+    if (reply && reply.reload_chat) {
+      // S17: a reopened project brought its own chat back.
+      const st = await (await fetch("/api/state")).json();
+      msgs.innerHTML = "";
+      let last = null;
+      (st.messages || []).forEach(m => { last = addMsg(m.role, md(m.content)); });
+      if (last) showOptions(last, reply.options);
+      reloadViewer(st.scene);
+      setBusy(false);
+      msgs.scrollTop = msgs.scrollHeight;
+      return;
+    }
     bubble.innerHTML = md((reply && reply.text) || "(no reply)");
     if (trace.textContent) bubble.appendChild(trace);
     if (reply) { showOptions(bubble, reply.options); if ("scene" in reply) reloadViewer(reply.scene); }

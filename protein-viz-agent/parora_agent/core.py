@@ -45,6 +45,7 @@ _ORDER = [
     "tools.scene_edit", "tools.analysis", "tools.labels",
     "registry", "prompt", "routing", "context", "guards", "dispatch",
     "planner", "recipe_flow", "critic", "recovery", "loop", "viewer",
+    "persist",
 ]
 
 _MODULES = [importlib.import_module(f"parora_agent.{m}") for m in _ORDER]

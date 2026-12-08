@@ -137,7 +137,10 @@ def handle_viewer_event(event) -> bool:
             return True
         return False
 
-    return apply_viewer_event(event)
+    changed = apply_viewer_event(event)
+    if changed:
+        project_autosave()          # S17: a pen edit is part of the project too
+    return changed
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -2960,6 +2963,7 @@ with left:
             st.session_state.pop("_undo_base", None)
             st.session_state.messages.append({"role": "user", "content": "↶ Undo"})
             st.session_state.messages.append({"role": "assistant", "content": _res.summary})
+            project_autosave()
             st.rerun()
     with _b2:
         clear_clicked = st.button("🆕 Clear scene", type="secondary",
@@ -2973,6 +2977,40 @@ with left:
         help="When the agent stops for a Yes / No before acting. Scene changes can "
              "always be undone; 'auto' also asks before writing a file the request "
              "did not name, or one asked about as a question.")
+    # S17: the session is saved as a project after every request; reopen one
+    # here or by prompt ("continue my KRAS analysis"), and export its report.
+    with st.expander("📁 Project", expanded=False):
+        _proj = st.session_state.get("project")
+        st.caption(f"**{_proj['name']}** — saved after every request" if _proj else
+                   "Not saved yet — a project starts with the first result.")
+        _ps = list_projects()
+        if _ps:
+            _pnames = {m["slug"]: f"{m['name']} · {m.get('updated', '')[:10]}" for m in _ps}
+            _pick = st.selectbox("Saved projects", list(_pnames), format_func=_pnames.get,
+                                 key="proj_pick")
+            if st.button("Open", key="proj_open", use_container_width=True,
+                         disabled=bool(_proj and _pick == _proj["slug"])):
+                _res = open_project(_pick)
+                st.session_state.messages.append({"role": "assistant", "content": _res.summary})
+                st.session_state.pop("proj_report", None)
+                project_autosave()
+                st.rerun()
+        if st.button("Export report", key="proj_export", use_container_width=True,
+                     disabled=not (_proj or structures()),
+                     help="Markdown (+ HTML/PDF when pandoc is installed): every request, "
+                          "tool call, output and figure, and the steps that made each number."):
+            st.session_state.proj_report = export_report_result("")
+        _rep = st.session_state.get("proj_report")
+        if _rep is not None:
+            st.caption(_rep.summary)
+            for _k, _mime in (("md", "text/markdown"), ("pdf", "application/pdf"),
+                              ("html", "text/html")):
+                _path = _rep.data.get(_k) if _rep.ok else None
+                if _path and Path(_path).is_file():
+                    st.download_button(f"⬇ {Path(_path).name}", Path(_path).read_bytes(),
+                                       file_name=f"{_slugify(_rep.data['name'])}_{Path(_path).name}",
+                                       mime=_mime, key=f"proj_dl_{_k}",
+                                       use_container_width=True)
     if clear_clicked:
         # Reset all session state keys to their defaults, except the setting
         for k, v in defaults.items():

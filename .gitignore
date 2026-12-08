@@ -120,3 +120,5 @@ Proposal/
 hosting/
 # S15 workflow recipes the agent saved for this user ("remember this as ...")
 protein-viz-agent/recipes/user/
+# S17 saved projects (session state, chat, provenance, file copies, reports)
+protein-viz-agent/projects/

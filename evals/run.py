@@ -24,7 +24,7 @@ Case format (one JSON object per line; '#'-lines and blank lines ignored):
     id        unique slug
     category  lookup | multistep | plan | ambiguity | destructive | recovery |
               guardrail | multiturn | selfcheck | parallel | jobs | science |
-              recipe
+              recipe | project
     groups    TOOL_GROUPS names the case exercises (coverage report)
     source    "log" (seeded from logs/parora.log) or "synthetic"
     requires  optional: network, fpocket, foldseek, esm, dssp, pymol, amber, openmm,
@@ -36,7 +36,9 @@ Case format (one JSON object per line; '#'-lines and blank lines ignored):
               {"wait_jobs": seconds} waits for every queued/running job (S13)
               to finish. Jobs run in the report dir's jobs/ (PARORA_JOBS_DIR)
     turns     list of prompts; an item may be {"prompt": ..., "expect": {...}}
-              to score an intermediate turn
+              to score an intermediate turn, or {"new_session": true} to drop
+              the session as a closed browser would (S17: the next turn
+              starts from defaults; saved projects stay on disk)
     expect    scored against the last turn:
       tools      [{"name": regex, "args": {key: regex}, "ok": bool}] — each
                  must have run (name full-matched, arg values searched, both
@@ -245,6 +247,8 @@ class Harness:
         os.environ.setdefault("PARORA_JOBS_DIR", str(log_dir / "jobs"))
         # S15 recipes a case saves stay with the report too, not in recipes/user/.
         os.environ.setdefault("PARORA_RECIPES_DIR", str(log_dir / "recipes"))
+        # S17 projects each case's session saves, likewise.
+        os.environ.setdefault("PARORA_PROJECTS_DIR", str(log_dir / "projects"))
         os.environ.setdefault("STREAMLIT_LOGGER_LEVEL", "error")
         os.chdir(APP_DIR)                     # app.py uses ./structures etc.
         sys.path.insert(0, str(APP_DIR))
@@ -283,7 +287,7 @@ class Harness:
         plan-crambin-six failed that way once remove_solvent's header
         changed). Moved into the report dir, never deleted; a case that
         needs the file (save-overwrite-asks) makes it in its preload."""
-        text = " ".join(t["prompt"] if isinstance(t, dict) else t for t in case["turns"])
+        text = " ".join(t.get("prompt", "") if isinstance(t, dict) else t for t in case["turns"])
         moved = []
         for name in dict.fromkeys(re.findall(r"[\w.-]+\.pdb\b", text)):
             path = APP_DIR / "structures" / name
@@ -511,6 +515,9 @@ def main():
                 print(f"  ERR  {rid}: preload failed — {r['preload_errors'][0]}")
                 continue
             for i, t in enumerate(c["turns"]):
+                if isinstance(t, dict) and t.get("new_session"):
+                    h.reset()
+                    continue
                 prompt, expect = (t["prompt"], t.get("expect")) if isinstance(t, dict) else (t, None)
                 if i == len(c["turns"]) - 1:
                     expect = {**(expect or {}), **c["expect"]}

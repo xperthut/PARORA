@@ -279,6 +279,7 @@ defaults = {
     "last_tools":      [],      # tools the previous request ran (S10)
     "last_workflow":   None,    # previous request's plan / calls, for save_recipe (S15)
     "undo_stack":      [],      # scene before each changing request — see _push_undo (S9)
+    "project":         None,    # {slug, name} of the saved project — see persist.py (S17)
     # When to ask before acting — see _confirm_reason (S9): "always", "auto"
     # (writes the request did not name) or "never".
     "confirm_before":  (_confirm_env if _confirm_env in ("always", "auto", "never")

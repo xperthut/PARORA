@@ -7,8 +7,9 @@
 #             progress over SSE, and a viewer iframe served from the same
 #             build_ngl_html() the Streamlit app draws, reloaded whenever the
 #             scene changes so the structure updates while the agent works.
-#             Sessions are per browser (cookie) and in memory — one process,
-#             no persistence (S17 is where that goes).
+#             Sessions are per browser (cookie) and in memory; the work in
+#             them is saved as a project after every request (S17,
+#             parora_agent/persist.py) and reopened by prompt.
 # Run       : uvicorn server:app --reload          (port 8000)
 # =============================================================================
 
@@ -154,8 +155,11 @@ def _run_stream(sess: _Session, prompt: str):
                     reply = f"Agent error: {e}"
                 core.state.messages.append({"role": "assistant", "content": reply})
                 status._check_scene()
+                # S17: a reopened / new project replaced the chat — the page
+                # redraws it from /api/state.
                 put("reply", {"text": reply, "options": _clarify_options(),
-                              "scene": _scene_key()})
+                              "scene": _scene_key(),
+                              "reload_chat": bool(core.state.pop("_chat_replaced", False))})
             finally:
                 sess.lock.release()
                 put("_done", {})
@@ -240,6 +244,8 @@ async def viewer_event(request: Request):
     try:
         with rt.session(sess.state):
             changed = core.apply_viewer_event(event)
+            if changed:
+                core.project_autosave()          # S17
             key = _scene_key()
     finally:
         sess.lock.release()
@@ -267,6 +273,7 @@ async def state(request: Request):
             "structures": [x["pdb_id"] for x in core.structures()],
             "active": core.state.get("pdb_id"),
             "messages": core.state.get("messages", []),
+            "project": (core.state.get("project") or {}).get("name"),
             "options": _clarify_options(),
             "scene": _scene_key(),
         }

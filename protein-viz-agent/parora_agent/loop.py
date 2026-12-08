@@ -19,6 +19,20 @@ _UNDO_ONLY = re.compile(
 
 def run_agent(user_prompt: str, status=None) -> str:
     """
+    One chat request: a project phrase ("continue my KRAS analysis", "export
+    a report") is handled without the model; anything else runs undoably and
+    the project is saved after it (S17, persist.py).
+    """
+    reply = _project_command(user_prompt)
+    if reply is not None:
+        return reply
+    reply = _run_agent_undoable(user_prompt, status)
+    _after_request(user_prompt, reply)
+    return reply
+
+
+def _run_agent_undoable(user_prompt: str, status=None) -> str:
+    """
     One chat request, made undoable (S9).
 
     Runs _run_agent_loop and, when the request changed the scene or wrote

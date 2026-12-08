@@ -3012,6 +3012,9 @@ with left:
                                        mime=_mime, key=f"proj_dl_{_k}",
                                        use_container_width=True)
     if clear_clicked:
+        # S17: save the current project first (a panel change since the last
+        # request would be lost otherwise); the reset then starts a new one.
+        project_autosave()
         # Reset all session state keys to their defaults, except the setting
         for k, v in defaults.items():
             if k != "confirm_before":
@@ -3212,3 +3215,8 @@ with right:
 
     if not MDA_AVAILABLE:
         st.warning("MDAnalysis not installed — B-factor/proximity selections disabled. Run: `pip install MDAnalysis`")
+
+# S17: toolbar panels change the scene without going through run_agent, so
+# save at the end of every run when anything differs from the last save.
+# A panel that calls st.rerun() stops this run early; the next run saves it.
+project_autosave_if_changed()

@@ -335,7 +335,15 @@ def save_project(reply: str = None, drop_prompt: str = None, create: bool = True
     _write_json(d / "session.json", snap)
     _write_json(d / "project.json", meta)
     state.project = {"slug": meta["slug"], "name": meta["name"]}
+    state["_autosave_sig"] = _snapshot_sig(snap)
     return meta
+
+
+def _snapshot_sig(snap: dict) -> str:
+    """Hash of a snapshot, to tell whether the session changed since it was saved."""
+    import hashlib
+    return hashlib.sha1(json.dumps(snap, sort_keys=True, default=str)
+                        .encode("utf-8")).hexdigest()
 
 
 def project_autosave(reply: str = None) -> None:
@@ -344,6 +352,25 @@ def project_autosave(reply: str = None) -> None:
         return
     try:
         save_project(reply)
+    except Exception as e:                              # noqa: BLE001
+        log.warning("Project autosave failed: %s", e, exc_info=True)
+
+
+def project_autosave_if_changed() -> None:
+    """
+    Save when the session differs from what was last saved. app.py calls it at
+    the end of every script run, so a toolbar-panel action (which never goes
+    through run_agent) is saved too. A run with nothing new costs one hash.
+    Never raises.
+    """
+    if not _projects_on():
+        return
+    try:
+        sig = _snapshot_sig(_snapshot())
+        if sig == state.get("_autosave_sig"):
+            return
+        state["_autosave_sig"] = sig          # nothing worth keeping yet: do not retry each run
+        save_project()
     except Exception as e:                              # noqa: BLE001
         log.warning("Project autosave failed: %s", e, exc_info=True)
 

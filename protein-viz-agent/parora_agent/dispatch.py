@@ -33,6 +33,8 @@ def _trace(event: dict) -> None:
     rewritten args and result), blocked by a gate, or skipped as a duplicate.
     Nothing in the UI reads it; evals/run.py scores the agent from it.
     """
+    if state.get("_specialist"):          # S18: which specialist made the call
+        event = {**event, "agent": state.get("_specialist")}
     state.setdefault("agent_trace", []).append(event)
 
 

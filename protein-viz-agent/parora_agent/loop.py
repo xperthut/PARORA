@@ -9,7 +9,7 @@ so functions may call anything defined later. Import the agent through
 parora_agent.core, never a single module.
 """
 
-from parora_agent.recovery import *  # noqa: F401,F403
+from parora_agent.specialists import *  # noqa: F401,F403
 
 
 _UNDO_ONLY = re.compile(
@@ -309,11 +309,43 @@ def _run_agent_loop(user_prompt: str, status=None) -> str:
         if plan:
             _log(f"🗺️ Plan:\n{_render_plan(plan)}")
     state.agent_plan = plan
-    plan_slot = status.empty() if (plan and status is not None) else None
+    # S18: a plan whose steps span two or more specialist domains is handed
+    # out to the specialists (specialists.py); anything else runs exactly as
+    # before, through the single agent below.
+    team = _specialist_segments(plan) if plan else None
+    if team:
+        return _coordinate(user_prompt, status, plan, team, pending=pending,
+                           clarified=clarified, clarify_note=clarify_note,
+                           write_hold=write_hold)
+    return _agent_turns(user_prompt, status, plan, pending, clarified, clarify_note, write_hold)
+
+
+def _agent_turns(user_prompt: str, status, plan: dict | None, pending: dict | None,
+                 clarified: bool, clarify_note: str, write_hold: dict | None,
+                 role: str | None = None, task: str = "", ran: list | None = None,
+                 handoff: str = "", plan_slot=None, shown_plan: dict | None = None) -> str:
+    """
+    The tool-calling turns of one request (everything after planning).
+
+    With `role` (S18) this is one specialist's share of a coordinated plan:
+    `plan` holds only its steps, `task` names them, `handoff` carries what
+    earlier specialists found, and `ran` is the request's shared result list
+    (earlier specialists' results stay evidence for the gates). The
+    specialist gets its own short system prompt, its narrow tool set and its
+    own model, and returns its draft after the fact check — the coordinator
+    writes the reply, self-checks it and adds the footers.
+    """
+    prompt_lower = user_prompt.lower()
+    # The nudges below act on what this agent was asked to do: a specialist
+    # for the figure must not be sent to find disulfides the request named.
+    nudge_lower = task.lower() if role else prompt_lower
+    if role is None:
+        plan_slot = status.empty() if (plan and status is not None) else None
 
     def _show_plan() -> None:
         if plan_slot is not None:
-            plan_slot.markdown("**Plan**\n\n" + _render_plan(plan).replace("\n", "  \n"))
+            plan_slot.markdown("**Plan**\n\n" + _render_plan(shown_plan or plan)
+                               .replace("\n", "  \n"))
 
     _show_plan()
     plan_block = ""
@@ -331,19 +363,29 @@ def _run_agent_loop(user_prompt: str, status=None) -> str:
                "\nSteps marked done ran before the user's answer; their results are in "
                "the Scene and Remembered results.\n\n"))
 
-    grounding = format_grounding(user_prompt)
+    grounding = format_grounding(task if role else user_prompt)
     grounding_block = f"{grounding}\n\n" if grounding else ""
     history = _history_block()
     history_block = f"{history}\n\n" if history else ""
-    messages = [
-        {"role": "system", "content": _system_prompt()},
-        {"role": "user", "content": (f"{_state_block()}\n\n{grounding_block}{history_block}"
-                                     f"{clarify_note}{plan_block}Newest request: {user_prompt}")}
-    ]
+    if role:
+        messages = [
+            {"role": "system", "content": _specialist_system(role)},
+            {"role": "user", "content": (
+                f"{_state_block()}\n\n{grounding_block}{history_block}{clarify_note}"
+                f"{handoff}{plan_block}"
+                f"The user's whole request, for context only (other specialists do the "
+                f"other parts): {user_prompt}\n\nYour task: {task}")}]
+    else:
+        messages = [
+            {"role": "system", "content": _system_prompt()},
+            {"role": "user", "content": (f"{_state_block()}\n\n{grounding_block}{history_block}"
+                                         f"{clarify_note}{plan_block}Newest request: {user_prompt}")}
+        ]
 
     # Every tool call that ran this request, in order: (name, ToolResult).
     # The guards below read these results' ok/data, not the message text (S4).
-    ran: list[tuple[str, ToolResult]] = []
+    # A specialist (S18) appends to the request's shared list.
+    ran: list[tuple[str, ToolResult]] = ran if ran is not None else []
 
     def _ran(name: str) -> list:
         return [r for n, r in ran if n == name]
@@ -378,15 +420,32 @@ def _run_agent_loop(user_prompt: str, status=None) -> str:
     # pending question) come along, and so does whatever a later nudge, hint
     # or list_more_tools result names (_offer_named before each call).
     # Earlier requests' tools stay offered (_offer_tools: cache-friendly order).
-    picked = _pick_tools(user_prompt, extra_text=messages[1]["content"],
-                         prior=set(state.get("last_tools", [])))
-    active_tools = _offer_tools(picked)
-    _log(f"🧰 {len(active_tools)}/{len(TOOLS)} tool schemas sent "
-         f"({len(picked)} picked for this request)")
+    # S18: a specialist gets its own fixed, narrow list (stable per role, so
+    # its prefix stays cached) and its own model; a tool named later (a
+    # nudge, an error's fix) is added for this request only.
+    if role:
+        role_tools = _specialist_tools(role, plan, task)
+        active_tools = [_SCHEMA_BY_NAME[n] for n in role_tools]
+        model = _specialist_model(role)
+        _log(f"👥 {role} specialist ({model}): {len(active_tools)} tool schemas")
+    else:
+        picked = _pick_tools(user_prompt, extra_text=messages[1]["content"],
+                             prior=set(state.get("last_tools", [])))
+        active_tools = _offer_tools(picked)
+        model = MODEL
+        _log(f"🧰 {len(active_tools)}/{len(TOOLS)} tool schemas sent "
+             f"({len(picked)} picked for this request)")
 
     def _offer_named() -> None:
         nonlocal active_tools
         new = _tools_named("\n".join(str(m.get("content", "")) for m in messages[2:]))
+        if role:
+            new -= {t["function"]["name"] for t in active_tools} | _UNRANKED
+            if new:
+                active_tools = active_tools + [_SCHEMA_BY_NAME[n] for n in sorted(new)
+                                               if n in _SCHEMA_BY_NAME]
+                _log(f"👥 +{', '.join(sorted(new))} for the {role} specialist")
+            return
         new -= set(state.offered_tools)
         if new:
             active_tools = _offer_tools(new)
@@ -459,7 +518,7 @@ def _run_agent_loop(user_prompt: str, status=None) -> str:
         _offer_named()
         try:
             response = ollama_client.chat(
-                model=MODEL,
+                model=model,
                 messages=messages,
                 tools=active_tools,
                 options=OLLAMA_OPTIONS,
@@ -491,9 +550,9 @@ def _run_agent_loop(user_prompt: str, status=None) -> str:
             # file's chains as if they were the protein's other structures.
             # One nudge towards the tool that actually answers it.
             if (not summary_parts and not protein_nudged and state.focus
-                    and PROTEIN_LEVEL_RE.search(prompt_lower)
+                    and PROTEIN_LEVEL_RE.search(nudge_lower)
                     and not re.search(r"\b(colou?r|show|hide|select|highlight|label|zoom|"
-                                      r"superpose|align|measure|remove)\b", prompt_lower)):
+                                      r"superpose|align|measure|remove)\b", nudge_lower)):
                 protein_nudged = True
                 _log("↻ Protein-level question answered with no tool — nudging to protein_structures")
                 messages.append({"role": "assistant", "content": msg.get("content", "")})
@@ -513,8 +572,8 @@ def _run_agent_loop(user_prompt: str, status=None) -> str:
             disulfide_re = r"disulf|disulph|\bs-s\b|\bss[ -]bond|cystine"
             tool_said_disulfide = any(k.startswith("disulfide") for _, r in ran for k in r.data)
             if (not disulfide_nudged and state.pdb_id
-                    and (re.search(disulfide_re, prompt_lower)
-                         or (re.search(disulfide_re, final_text.lower())
+                    and (re.search(disulfide_re, nudge_lower)
+                         or (not role and re.search(disulfide_re, final_text.lower())
                              and not tool_said_disulfide))
                     and not _ran("find_interactions")):
                 disulfide_nudged = True
@@ -533,8 +592,8 @@ def _run_agent_loop(user_prompt: str, status=None) -> str:
             zoomed = (any(r.ok for r in _ran("zoom"))
                       or any(r.ok and r.data.get("zoomed") for r in _ran("highlight")))
             if (not zoom_nudged and state.pdb_id
-                    and (re.search(zoom_re, prompt_lower)
-                         or re.search(zoom_re, final_text.lower()))
+                    and (re.search(zoom_re, nudge_lower)
+                         or (not role and re.search(zoom_re, final_text.lower())))
                     and not zoomed):
                 zoom_nudged = True
                 _log("↻ Zoom requested or claimed with no zoom call — nudging")
@@ -586,6 +645,11 @@ def _run_agent_loop(user_prompt: str, status=None) -> str:
                     "call the tool that provides it; if no tool can, say you cannot tell. Do "
                     "not mention this check.")})
                 continue
+            if role:
+                # S18: a specialist's draft goes back to the coordinator, which
+                # merges, self-checks and adds the footers once for the request.
+                _log(f"👥 {role} specialist: {final_text}")
+                return _clean_reply(final_text) or ("Done: " + "; ".join(summary_parts))
             # S7: self-check the draft — once, and once more after a repair.
             critic_note = ""
             if critic_state in ("todo", "repairing") and _critic_wanted(ran):
@@ -621,82 +685,7 @@ def _run_agent_loop(user_prompt: str, status=None) -> str:
                 reply += ("\n\n_Not verified against any tool result: "
                           + ", ".join(unsupported) + " — treat with caution._")
             reply += critic_note
-            # P10: the 7B model paraphrases the ESM result without its caveats
-            # and has called it "a significant decrease in stability" — so the
-            # standard caveat rides on every reply that used the prediction.
-            if any(r.ok and r.data.get("model_prediction")
-                   for r in _ran("predict_mutation_effect")):
-                reply += ("\n\n_ESM-2 model prediction from sequence statistics "
-                          "(zero-shot masked-marginal score) — not an experimental "
-                          "measurement and not a stability (ΔΔG) estimate._")
-            # P13: same paraphrase risk for a function inferred from family
-            # and domain matches — it must never read as the known function.
-            pf = [r.data for r in _ran("protein_function") if r.ok]
-            if any(d.get("inferred") for d in pf):
-                basis = "sequence-family, domain and electronic GO matches"
-                if any(d.get("structural_neighbours") for d in pf):
-                    basis += ", or from structurally similar proteins (Foldseek)"
-                reply += ("\n\n_UniProt has no curated function for this protein. Any role "
-                          f"above marked as inferred comes from {basis} — a low-confidence "
-                          "computational guess, not an established function._")
-            elif any(d.get("automatic") for d in pf):
-                reply += ("\n\n_This function text is UniProt's automatic (rule-based) "
-                          "annotation for an unreviewed entry, not curator-reviewed._")
-            # P9 follow-up: qwen2.5:7b called AlphaFold DB hits "known
-            # structures" and dropped that no PDB entry matched — so the
-            # provenance rides on every reply that used them.
-            afdb = [r.data for n in ("find_structural_neighbors", "describe_fold")
-                    for r in _ran(n) if "afdb_neighbours" in r.data]
-            if afdb:
-                no_pdb = any(d.get("no_pdb_match") for d in afdb)
-                reply += ("\n\n_" + ("No experimental (PDB) structure matched confidently. "
-                                     if no_pdb else "")
-                          + "The AlphaFold DB neighbours are predicted models of reviewed "
-                          "UniProt entries, not experimental structures, and have no "
-                          "CATH/SCOP fold classification._")
-            question = state.pop("foldseek_question", None)
-            if question and any(r.data.get("needs_user_choice") for _, r in ran):
-                reply = f"{reply}\n\n{question}"
-            # P12: qwen2.5:7b paraphrased find_pockets' report into wrong
-            # counts ("four druggable", listing three), wrong chains and
-            # "occupied by hemoglobin subunits" for heme. A pocket-only
-            # request gets the report itself; anything more keeps the
-            # model's reply with the report's SUMMARY line attached verbatim.
-            pocket_reports = [r for r in _ran("find_pockets") if r.ok]
-            if pocket_reports:
-                # A failed call that led to find_pockets (find_contacts on
-                # 'pocket 30') still leaves a pocket-only answer.
-                if all(n == "find_pockets" for n, r in ran if r.ok):
-                    return pocket_reports[-1].summary + _plan_footer()
-                if pocket_reports[-1].data.get("summary"):
-                    reply += f"\n\n_fpocket: {pocket_reports[-1].data['summary']}_"
-            # Same for salt bridges: the model miscounted pairs and called
-            # same-chain pairs inter-chain, so the tool's own count rides along.
-            sb = [r.data for r in _ran("detect_salt_bridges") if r.ok and r.data.get("summary")]
-            if sb:
-                reply += f"\n\n_Salt-bridge detector: {sb[-1]['summary']}_"
-                # Short pair lists ride along too — asked to "list the salt
-                # bridges between chains", the model repeated the count only.
-                for label, key in (("Within one chain", "within"), ("Between chains", "between")):
-                    if 0 < len(sb[-1][key]) <= 12:
-                        reply += f"\n_{label}: {', '.join(sb[-1][key])}._"
-            # S14: the one number a redock exists to produce. Asked whether
-            # docking reproduced the crystal pose of 3PTB's benzamidine, the
-            # model reported the Vina score and dropped the 0.27 Å RMSD
-            # entirely (the critic caught it as unanswered). The tool's own
-            # verdict rides along verbatim, as fpocket's does.
-            docked = [r.data for r in _ran("dock_ligand")
-                      if r.ok and r.data.get("redock_verdict")]
-            if docked and docked[-1]["redock_verdict"] not in reply:
-                reply += f"\n\n_Vina: {docked[-1]['redock_verdict']}_"
-            # Same for an Amber build: force field, charge and disulfide count.
-            amber = [r.data for r in _ran("setup_amber") if r.ok and r.data.get("summary")]
-            if amber and amber[-1]["summary"] not in reply:
-                reply += f"\n\n_tleap: {amber[-1]['summary']}_"
-            if (plan and "?" in final_text
-                    and any(s["status"] != "done" and s["tool"] for s in plan["steps"])):
-                state.plan_paused = {**plan, "asked_in_text": True}
-            return reply + _plan_footer()
+            return _finish_reply(reply, final_text, ran, plan, _plan_footer)
 
         tool_results = []
         # S12: gated PARALLEL_TOOLS calls wait here, each with the tool_results
@@ -979,11 +968,19 @@ def _run_agent_loop(user_prompt: str, status=None) -> str:
                                    for n in re.findall(r"\d+", v)} - seen, key=int)
                 if invented:
                     _log(f"🚫 Blocked '{name}' — numbers {invented} not from user or any tool")
+                    # S18: a specialist was handed the earlier steps' results —
+                    # the numbers it needs are there; asking the user instead
+                    # ended multi-ubq-patch-lit on a question.
                     tool_results.append({"tool": name, "result": _blocked(
                         f"Blocked — {', '.join(invented)} did not come from the user or any "
-                        "tool result. Do not guess residue numbers: call `ask_user` to ask "
-                        "which residues/region they mean (offer concrete options if a tool "
-                        "result lists them), or use a named selection without numbers.")})
+                        "tool result. "
+                        + ("Re-read 'Results of earlier steps' above and call it again with "
+                           "exactly the residues listed there (copy each chain and number). "
+                           "Only if they list none, call `ask_user`."
+                           if role and handoff else
+                           "Do not guess residue numbers: call `ask_user` to ask "
+                           "which residues/region they mean (offer concrete options if a tool "
+                           "result lists them), or use a named selection without numbers."))})
                     continue
 
             # ── Gate: select ────────────────────────────────────────────────
@@ -1200,6 +1197,21 @@ def _run_agent_loop(user_prompt: str, status=None) -> str:
                 return (f"{clarification_text()}\n\nSo far:\n{_render_plan(plan)}")
             return clarification_text()
 
+        # S18: a specialist whose steps all finished returns now. The model's
+        # own wrap-up only restated the results, which the coordinator reads
+        # anyway — one model call per specialist for nothing. Code reports
+        # each step's tool and first summary line instead.
+        if (role and plan and plan["steps"]
+                and all(s["status"] in ("done", "skipped") for s in plan["steps"])):
+            lines = []
+            for s in plan["steps"]:
+                got = [r for n, r in ran if n == s["tool"]] or [None]
+                gist = got[-1].summary.splitlines()[0][:200] if got[-1] is not None else ""
+                lines.append(f"step {s['n']} {s['status']}"
+                             + (f" ({s['tool']}): {gist}" if gist else ""))
+            _log(f"👥 {role} specialist done, no wrap-up call: " + " | ".join(lines))
+            return "\n".join(lines)
+
         results_text = "\n".join(f"[{r['tool']}]: {_for_model(r['result'])}"
                                   for r in tool_results)
 
@@ -1247,7 +1259,99 @@ def _run_agent_loop(user_prompt: str, status=None) -> str:
 
     _log("⚠️ Max turns reached", logging.WARNING)
     _progress(status, "Stopping — reached the step limit for this request.")
+    if role:
+        return "Done: " + "; ".join(summary_parts)
     return "Done: " + "; ".join(summary_parts) + _plan_footer()
+
+
+def _finish_reply(reply: str, final_text: str, ran: list, plan: dict | None,
+                  plan_footer) -> str:
+    """
+    The tool-owned footers every final reply carries (P9-P13, S13-S14): the
+    ESM / inferred-function / AlphaFold-DB caveats, fpocket's report, the
+    salt-bridge count, the redock verdict and the tleap line, then the plan
+    checklist (`plan_footer()`). Shared by the single agent and the S18
+    coordinator, so a reply reads the same whichever wrote it.
+    """
+    def _ran(name: str) -> list:
+        return [r for n, r in ran if n == name]
+
+    # P10: the 7B model paraphrases the ESM result without its caveats
+    # and has called it "a significant decrease in stability" — so the
+    # standard caveat rides on every reply that used the prediction.
+    if any(r.ok and r.data.get("model_prediction")
+           for r in _ran("predict_mutation_effect")):
+        reply += ("\n\n_ESM-2 model prediction from sequence statistics "
+                  "(zero-shot masked-marginal score) — not an experimental "
+                  "measurement and not a stability (ΔΔG) estimate._")
+    # P13: same paraphrase risk for a function inferred from family
+    # and domain matches — it must never read as the known function.
+    pf = [r.data for r in _ran("protein_function") if r.ok]
+    if any(d.get("inferred") for d in pf):
+        basis = "sequence-family, domain and electronic GO matches"
+        if any(d.get("structural_neighbours") for d in pf):
+            basis += ", or from structurally similar proteins (Foldseek)"
+        reply += ("\n\n_UniProt has no curated function for this protein. Any role "
+                  f"above marked as inferred comes from {basis} — a low-confidence "
+                  "computational guess, not an established function._")
+    elif any(d.get("automatic") for d in pf):
+        reply += ("\n\n_This function text is UniProt's automatic (rule-based) "
+                  "annotation for an unreviewed entry, not curator-reviewed._")
+    # P9 follow-up: qwen2.5:7b called AlphaFold DB hits "known
+    # structures" and dropped that no PDB entry matched — so the
+    # provenance rides on every reply that used them.
+    afdb = [r.data for n in ("find_structural_neighbors", "describe_fold")
+            for r in _ran(n) if "afdb_neighbours" in r.data]
+    if afdb:
+        no_pdb = any(d.get("no_pdb_match") for d in afdb)
+        reply += ("\n\n_" + ("No experimental (PDB) structure matched confidently. "
+                             if no_pdb else "")
+                  + "The AlphaFold DB neighbours are predicted models of reviewed "
+                  "UniProt entries, not experimental structures, and have no "
+                  "CATH/SCOP fold classification._")
+    question = state.pop("foldseek_question", None)
+    if question and any(r.data.get("needs_user_choice") for _, r in ran):
+        reply = f"{reply}\n\n{question}"
+    # P12: qwen2.5:7b paraphrased find_pockets' report into wrong
+    # counts ("four druggable", listing three), wrong chains and
+    # "occupied by hemoglobin subunits" for heme. A pocket-only
+    # request gets the report itself; anything more keeps the
+    # model's reply with the report's SUMMARY line attached verbatim.
+    pocket_reports = [r for r in _ran("find_pockets") if r.ok]
+    if pocket_reports:
+        # A failed call that led to find_pockets (find_contacts on
+        # 'pocket 30') still leaves a pocket-only answer.
+        if all(n == "find_pockets" for n, r in ran if r.ok):
+            return pocket_reports[-1].summary + plan_footer()
+        if pocket_reports[-1].data.get("summary"):
+            reply += f"\n\n_fpocket: {pocket_reports[-1].data['summary']}_"
+    # Same for salt bridges: the model miscounted pairs and called
+    # same-chain pairs inter-chain, so the tool's own count rides along.
+    sb = [r.data for r in _ran("detect_salt_bridges") if r.ok and r.data.get("summary")]
+    if sb:
+        reply += f"\n\n_Salt-bridge detector: {sb[-1]['summary']}_"
+        # Short pair lists ride along too — asked to "list the salt
+        # bridges between chains", the model repeated the count only.
+        for label, key in (("Within one chain", "within"), ("Between chains", "between")):
+            if 0 < len(sb[-1][key]) <= 12:
+                reply += f"\n_{label}: {', '.join(sb[-1][key])}._"
+    # S14: the one number a redock exists to produce. Asked whether
+    # docking reproduced the crystal pose of 3PTB's benzamidine, the
+    # model reported the Vina score and dropped the 0.27 Å RMSD
+    # entirely (the critic caught it as unanswered). The tool's own
+    # verdict rides along verbatim, as fpocket's does.
+    docked = [r.data for r in _ran("dock_ligand")
+              if r.ok and r.data.get("redock_verdict")]
+    if docked and docked[-1]["redock_verdict"] not in reply:
+        reply += f"\n\n_Vina: {docked[-1]['redock_verdict']}_"
+    # Same for an Amber build: force field, charge and disulfide count.
+    amber = [r.data for r in _ran("setup_amber") if r.ok and r.data.get("summary")]
+    if amber and amber[-1]["summary"] not in reply:
+        reply += f"\n\n_tleap: {amber[-1]['summary']}_"
+    if (plan and "?" in final_text
+            and any(s["status"] != "done" and s["tool"] for s in plan["steps"])):
+        state.plan_paused = {**plan, "asked_in_text": True}
+    return reply + plan_footer()
 
 
 __all__ = [n for n in list(globals()) if not n.startswith("__")]

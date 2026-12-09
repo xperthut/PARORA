@@ -45,3 +45,20 @@ app_lite:
 # qwen3:8b 89.7%. num_ctx 32768 scored identically, so defaults stay 16k.
 app:
   model: qwen2.5:14b
+
+# S18 specialist sub-agents (parora_agent/specialists.py). A plan whose
+# steps span two or more domains (visualization, structure analysis,
+# preparation/simulation, sequence/evolution, literature) is run by one
+# specialist per domain -- short role prompt, narrow tool list -- and a
+# coordinator writes the reply. Plans of one domain and plan-less requests
+# are untouched. Env PARORA_SPECIALISTS=0/1 wins over `enabled`.
+# Per-role model: PARORA_MODEL_SPECIALIST_<ROLE> or `models` below (roles:
+# viz, analysis, simulation, sequence, literature); unset = the entry
+# point's model. The coordinator, planner and critic keep that model.
+# multihard x3, same session: single agent 3835 s, specialists all-14b
+# 3078 s, literature on 7b 2878 s -- all 24/24. 7b on sequence/viz fell to
+# 15/24 (bad args, steps never run), so only literature gets it.
+specialists:
+  enabled: true
+  models:
+    literature: qwen2.5:7b

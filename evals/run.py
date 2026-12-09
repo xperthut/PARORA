@@ -24,7 +24,7 @@ Case format (one JSON object per line; '#'-lines and blank lines ignored):
     id        unique slug
     category  lookup | multistep | plan | ambiguity | destructive | recovery |
               guardrail | multiturn | selfcheck | parallel | jobs | science |
-              recipe | project
+              recipe | project | multidomain | multihard
     groups    TOOL_GROUPS names the case exercises (coverage report)
     source    "log" (seeded from logs/parora.log) or "synthetic"
     requires  optional: network, fpocket, foldseek, esm, dssp, pymol, amber, openmm,
@@ -453,6 +453,8 @@ def main():
     ap.add_argument("--only", help="comma-separated categories, groups or case ids")
     ap.add_argument("--model", help="override the app model (PARORA_MODEL_APP)")
     ap.add_argument("--think", help="reasoning-model thinking: true/false/low/medium/high (PARORA_THINK)")
+    ap.add_argument("--specialists", choices=["on", "off"],
+                    help="S18 specialist sub-agents for multi-domain plans (PARORA_SPECIALISTS)")
     ap.add_argument("--repeat", type=int, default=1, help="run each case N times")
     ap.add_argument("--compare", type=Path, help="earlier report.json to diff against")
     ap.add_argument("--list", action="store_true", help="list cases and exit")
@@ -480,6 +482,8 @@ def main():
         os.environ["PARORA_MODEL_APP"] = a.model
     if a.think:
         os.environ["PARORA_THINK"] = a.think
+    if a.specialists:
+        os.environ["PARORA_SPECIALISTS"] = "1" if a.specialists == "on" else "0"
     discover_tools()                      # before app.py is imported
     stamp =dt.datetime.now().strftime("%Y%m%d-%H%M%S")
     out_dir = REPORTS / stamp
@@ -492,7 +496,7 @@ def main():
     except Exception as e:
         sys.exit(f"Ollama not reachable at {h.app.OLLAMA_HOST}: {e}")
     have = availability()
-    print(f"model={h.app.MODEL}  think={h.app.THINK}  cases={len(cases)}x{a.repeat}  backends="
+    print(f"model={h.app.MODEL}  think={h.app.THINK}  specialists={h.app.SPECIALISTS_ON}  cases={len(cases)}x{a.repeat}  backends="
           + ", ".join(f"{k}:{'y' if v else 'n'}" for k, v in have.items()))
 
     results, skipped = [], []
@@ -535,7 +539,8 @@ def main():
                                for t in r["turns"] for x in t["trace"])[:90])
 
     print_summary(results, skipped, list(h.app.TOOL_GROUPS))
-    report = {"stamp": stamp, "model": h.app.MODEL, "think": h.app.THINK, "options": h.app.OLLAMA_OPTIONS,
+    report = {"stamp": stamp, "model": h.app.MODEL, "think": h.app.THINK,
+              "specialists": h.app.SPECIALISTS_ON, "options": h.app.OLLAMA_OPTIONS,
               "cases_file": str(a.cases), "repeat": a.repeat, "backends": have,
               "skipped": skipped, "results": results}
     path = out_dir / "report.json"

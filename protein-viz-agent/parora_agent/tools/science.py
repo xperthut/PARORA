@@ -173,18 +173,50 @@ def _conserved_target(spec: str):
     Residue keys of 'conserved' / 'grade 9' from the last conservation run:
     (keys, label), (None, error), or (None, None) when spec is not about it.
     """
-    m = re.fullmatch(r"(?:most\s+)?conserved(?:\s+residues?)?|grade\s*#?\s*([1-9])"
-                     r"|(?:most\s+)?variable(?:\s+residues?)?", spec.strip(), re.I)
+    spec = spec.strip()
+    if not re.search(r"conserv|variab|grade", spec, re.I):
+        return None, None
+    # qwen2.5:14b names the chain every way (S18 eval): "chain B and grade >= 9",
+    # "conserved residues on chain A", "grade 1-3 and chain A", and the chain
+    # re-injection turns some into "A/grade 1-3 and". The chain must be the one
+    # conservation was scored on; a comparison or range picks grades.
+    chain = None
+    m_c = re.match(r"(?:chain\s+([A-Za-z0-9])\s+(?:and\s+)?|([A-Za-z0-9])\s*/\s*)", spec, re.I)
+    if m_c:
+        chain, spec = (m_c.group(1) or m_c.group(2)), spec[m_c.end():]
+    m_c = re.search(r"\s+(?:(?:and|on|in|of|for)\s+)?(?:the\s+)?chain\s+([A-Za-z0-9])\s*$",
+                    spec, re.I)
+    if m_c:
+        chain, spec = chain or m_c.group(1), spec[:m_c.start()]
+    spec = re.sub(r"\s+(?:and|or)\s*$", "", spec.strip(), flags=re.I)
+    m = re.fullmatch(r"(?:the\s+)?(?:most\s+)?(?:highly\s+)?conserved(?:\s+residues?)?"
+                     r"|grades?\s*(>=|=>|==|=|>|<=|=<|<)?\s*#?\s*([1-9])"
+                     r"(?:\s*(?:-|–|to|through)\s*([1-9]))?"
+                     r"|(?:the\s+)?(?:most\s+)?(?:highly\s+)?variable(?:\s+residues?)?",
+                     spec, re.I)
     if not m:
         return None, None
     entry, found = active_structure(), state.get("conservation")
     if not found or not entry or found["path"] != entry["path"]:
         return None, ("Conservation has not been scored for this structure yet — run "
                       "score_conservation first.")
-    if m.group(1):
-        wanted = {int(m.group(1))}
-        label = f"grade {m.group(1)}"
-    elif spec.strip().lower().startswith(("variable", "most variable")):
+    if chain and chain.upper() != str(found["chain"]).upper():
+        return None, (f"Conservation was scored for chain {found['chain']}, not chain "
+                      f"{chain} — run score_conservation on that chain first.")
+    if m.group(2):
+        n, op = int(m.group(2)), m.group(1) or ""
+        if m.group(3):
+            lo, hi = sorted((n, int(m.group(3))))
+            wanted = set(range(lo, hi + 1))
+        elif op in (">=", "=>", ">"):
+            wanted = set(range(n + 1 if op == ">" else n, 10))
+        elif op in ("<=", "=<", "<"):
+            wanted = set(range(1, n if op == "<" else n + 1))
+        else:
+            wanted = {n}
+        label = (f"grade {min(wanted)}" if len(wanted) == 1
+                 else f"grades {min(wanted)}-{max(wanted)}")
+    elif re.match(r"(?:the\s+)?(?:most\s+)?(?:highly\s+)?variable", spec, re.I):
         wanted, label = {1, 2}, "the most variable residues (grades 1-2)"
     else:
         wanted, label = {8, 9}, "the most conserved residues (grades 8-9)"
@@ -228,6 +260,19 @@ def _dock_site(entry: dict, site: str, ligand_code: str):
                 return None, None, "", _fail(f"Could not work out a box for '{spec}'.")
             return center, size, "", f"{err.split(' (')[0]} (fpocket)"
         if err:
+            # "dock benzamidine into its own binding site" became site='pocket 1'
+            # before any find_pockets ran (S18 eval). When the ligand being
+            # docked is bound in this file, its own site is what was meant —
+            # a redock, reported as such — rather than a failed step.
+            if ligand_code and "find_pockets first" in err:
+                code = ligand_code.strip().upper()
+                center, size = box_for_resname(code)
+                if center is None:                  # a name: "benzamidine" → BEN
+                    code = _ligand_by_name(ligand_code, entry) or ""
+                    center, size = box_for_resname(code) if code else (None, None)
+                if center is not None:
+                    return center, size, code, (f"the site of {code} in this file ('{spec}' "
+                                                "was asked, but no pockets have been found yet)")
             return None, None, "", _fail(err)
         code, msg = _generic_ligand(spec, "dock into the site of")
         if code is None and msg is not None:
@@ -785,15 +830,20 @@ def tool_search_literature(topic: str = "", protein: str = "", residue: str = ""
         described.append("ligand " + " / ".join(words))
     if (topic or "").strip():
         described.append(f"'{topic.strip()}'")
-    if not topic_terms and not (topic or "").strip():
+    # A protein the user named is a search by itself ("find papers about
+    # crambin"); only the loaded structure's own name with nothing else is not.
+    protein_only = not topic_terms and not (topic or "").strip()
+    if protein_only and not ((protein or "").strip() and protein_terms):
         return _fail("Say what to search for — a topic, a residue or a ligand.")
+    if protein_only:
+        described.append("the protein itself")
 
     query = lit.build_query(protein_terms, topic_terms, topic or "")
     # What a quoted sentence has to mention: the residue's spellings, the
     # ligand's names, and the topic's own words — so a topic-only search
     # quotes the sentence about the topic rather than nothing.
     quote_terms = tuple(topic_terms + [w for w in re.split(r"[^A-Za-z0-9\-]+", topic or "")
-                                       if len(w) > 3])
+                                       if len(w) > 3]) or tuple(protein_terms)
     with rt.spinner("Searching Europe PMC…"):
         ok, msg, res = _cached_literature(query, quote_terms, max_results)
     if not ok:

@@ -51,6 +51,31 @@ _PLAN_EQUIV = [
 ]
 _PLAN_MARK = {"pending": "☐", "done": "✓", "failed": "✗", "skipped": "–"}
 
+# The planner sees only each tool's first sentence, so the "Not for disulfide
+# bonds" line of detect_salt_bridges/detect_hydrogen_bonds never reaches it:
+# qwen2.5:14b planned "find the disulfide bonds" as detect_salt_bridges in
+# every S18 eval run, and _PLAN_EQUIV then ticked the step done on a salt-
+# bridge result. Same for "prepare it for Amber": a prepare step is
+# prepare_structure unless the user also asked to set up/build/run a system.
+_DISULFIDE_WORD = re.compile(r"disul(?:ph|f)ide|\bs-s\b|\bss bonds?\b|cystine", re.I)
+_PREP_WORD = re.compile(r"\bprepar|\bclean\b", re.I)
+_SIM_SETUP_WORD = re.compile(
+    r"\bset ?up\b|\bbuild\b|\bsystem\b|\bsimulat|\bmd\b|\bdynamics\b|\brun\b|\binputs?\b", re.I)
+
+
+_VIEW_STEP_TOOLS = {"show", "show_all", "hide", "color", "highlight", "add_label", "zoom",
+                    "set_transparency", "set_background"}   # not render_image: a figure waits for the scene
+
+
+def _fix_step_tool(goal: str, tool: str, user_prompt: str) -> str:
+    """Correct a planned tool the planner is known to mis-pick (see above)."""
+    if tool in ("detect_salt_bridges", "detect_hydrogen_bonds") and _DISULFIDE_WORD.search(goal):
+        return "find_interactions"
+    if (tool in ("setup_amber", "setup_gromacs") and _PREP_WORD.search(goal)
+            and not _SIM_SETUP_WORD.search(user_prompt)):
+        return "prepare_structure"
+    return tool
+
 
 def _plan_wanted(prompt: str) -> bool:
     """True when the request reads as PLAN_MIN_ACTIONS or more separate actions."""
@@ -147,7 +172,7 @@ def _plan_request(user_prompt: str) -> dict | None:
     for s in (raw.get("steps") or [])[:PLAN_MAX_STEPS]:
         if not isinstance(s, dict) or not str(s.get("goal", "")).strip():
             continue
-        tool = str(s.get("tool") or "").strip()
+        tool = _fix_step_tool(str(s["goal"]), str(s.get("tool") or "").strip(), user_prompt)
         n = len(steps) + 1
         goal = re.sub(r"\d+", lambda m: m.group() if m.group() in known else "?",
                       str(s["goal"]).strip())
@@ -167,6 +192,13 @@ def _plan_request(user_prompt: str) -> dict | None:
         if s["tool"] in WHOLE_STRUCTURE_TOOLS:
             s["deps"] = [d for d in s["deps"]
                          if steps[d - 1]["tool"] not in WHOLE_STRUCTURE_TOOLS]
+    # Same for view steps (the planning rule says so, the model ignored it):
+    # "highlight the conserved residues, and label the heme" made add_label
+    # depend on highlight, so a failed highlight skipped the label (S18 eval).
+    for s in steps:
+        if s["tool"] in _VIEW_STEP_TOOLS:
+            s["deps"] = [d for d in s["deps"]
+                         if steps[d - 1]["tool"] not in _VIEW_STEP_TOOLS]
     if len(steps) < 2:
         return None
     return {"request": user_prompt, "steps": steps}
@@ -193,7 +225,10 @@ def _plan_step_for(plan: dict, name: str) -> dict | None:
     step = next((s for s in open_steps if s["tool"] == name), None)
     if step is None:
         family = set().union(*(g for g in _PLAN_EQUIV if name in g)) or {name}
-        step = next((s for s in open_steps if s["tool"] in family), None)
+        step = next((s for s in open_steps if s["tool"] in family
+                     # a salt-bridge/H-bond scan never answers a disulfide step
+                     and not (name in ("detect_salt_bridges", "detect_hydrogen_bonds")
+                              and _DISULFIDE_WORD.search(s["goal"]))), None)
     return step
 
 

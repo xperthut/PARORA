@@ -354,6 +354,28 @@ def tool_select(name: str, expression: str) -> ToolResult:
                {"name": name, "ngl": ngl})
 
 
+_AA_FULL_NAMES = re.compile(
+    r"\b(alanine|arginine|asparagine|aspartate|aspartic acid|cysteine|glutamine|glutamate|"
+    r"glutamic acid|glycine|histidine|isoleucine|leucine|lysine|methionine|phenylalanine|"
+    r"proline|serine|threonine|tryptophan|tyrosine|valine|residues?|resid|res)\b", re.I)
+
+
+def _residue_target_mda(text: str) -> str | None:
+    """
+    An MDAnalysis selection for one residue written the way people write it
+    (measure.parse_spec), or None when the text is not one residue. Only the
+    number and chain are used: a one-letter code glued to the number ("K63")
+    reads as a residue name to parse_spec, and the number is what was meant.
+    """
+    sp = mz.parse_spec(_AA_FULL_NAMES.sub(" ", text or ""))
+    if sp["resseq"] is None or sp["extra"] or sp["atom"]:
+        return None
+    sel = f"resid {sp['resseq']}"
+    if sp["chain"]:
+        sel += f" and segid {sp['chain']}"
+    return sel
+
+
 def tool_select_within(name: str, radius: float, target_selection: str) -> ToolResult:
     """Select all atoms within `radius` Å of `target_selection`, expanded to whole residues."""
     u = get_universe()
@@ -365,9 +387,20 @@ def tool_select_within(name: str, radius: float, target_selection: str) -> ToolR
                    {"name": name, "approximate": True})
 
     try:
-        target_ngl = resolve_selection(target_selection)
-        mda_target_expr = _ngl_to_mda_approx(target_ngl)
-        target_ag = u.select_atoms(mda_target_expr)
+        try:
+            target_ag = u.select_atoms(_ngl_to_mda_approx(resolve_selection(target_selection)))
+        except Exception:
+            target_ag = None
+        if target_ag is None or len(target_ag) == 0:
+            # "residue K63", "lysine 63", "A/63", "Lys63 of chain A": the
+            # selection language has none of these (S18 eval: 'Unknown
+            # selection token: residue' skipped a GROMACS setup behind it).
+            fallback = _residue_target_mda(target_selection)
+            if fallback is None:
+                raise ValueError(f"nothing matches '{target_selection}'")
+            target_ag = u.select_atoms(fallback)
+            if len(target_ag) == 0:
+                raise ValueError(f"nothing matches '{target_selection}'")
         nearby = u.select_atoms(f"byres (around {radius} group target)", target=target_ag)
         ngl = mda_to_ngl_serial(nearby)
         state.selections[name] = ngl

@@ -44,7 +44,7 @@ _ORDER = [
     "tools.mutation", "tools.science", "tools.viz", "tools.geometry",
     "tools.scene_edit", "tools.analysis", "tools.labels",
     "registry", "prompt", "routing", "context", "guards", "dispatch",
-    "planner", "recipe_flow", "critic", "recovery", "loop", "viewer",
+    "planner", "recipe_flow", "critic", "recovery", "specialists", "loop", "viewer",
     "persist",
 ]
 

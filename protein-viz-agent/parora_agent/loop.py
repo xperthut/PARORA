@@ -295,6 +295,11 @@ def _run_agent_loop(user_prompt: str, status=None) -> str:
         for s in plan["steps"]:
             if s["status"] != "done":
                 s["status"], s["note"], s["tries"] = "pending", "", 0
+                # The answer may be what the fix needed ("net charge 0" for
+                # parameterize_ligand): offer it again if the step fails again
+                # (PC run 3 of plan-resume-after-question gave up without it).
+                s.pop("fix", None)
+                s.pop("fix_offered", None)
         _log(f"🗺️ Resuming plan after the answer:\n{_render_plan(plan)}")
     elif (recipe_hit := _recipe_for_request(user_prompt)):
         # S15: a named recipe is the plan — written steps, no planning call.
@@ -529,6 +534,12 @@ def _agent_turns(user_prompt: str, status, plan: dict | None, pending: dict | No
             err = f"Cannot reach Ollama at {OLLAMA_HOST}. Start Ollama with `ollama serve`."
             _log(f"❌ {err}", logging.ERROR)
             return err
+        except httpx.TimeoutException:
+            err = (f"The model ({model}) gave no answer within "
+                   f"{REQUEST_TIMEOUT:g} s, so this request was stopped. "
+                   "Try again, or ask in smaller steps.")
+            _log(f"❌ {err}", logging.ERROR)
+            return err
         except Exception as e:
             err = f"Ollama error: {e}"
             _log(f"❌ {err}", logging.ERROR)
@@ -537,6 +548,15 @@ def _agent_turns(user_prompt: str, status, plan: dict | None, pending: dict | No
 
         msg = response.get("message", {})
         tool_calls = msg.get("tool_calls", [])
+        if not tool_calls:
+            tool_calls = _calls_from_text(msg.get("content", ""))
+            if tool_calls:
+                _log("🩹 Tool call written as text — running it: "
+                     + ", ".join(tc["function"]["name"] for tc in tool_calls))
+                msg = {"role": "assistant", "content": "", "tool_calls": tool_calls}
+        if response.get("done_reason") == "length":
+            _log(f"⚠ Reply hit the num_predict cap ({OLLAMA_OPTIONS.get('num_predict')} tokens)",
+                 logging.WARNING)
 
         # No tool calls → agent is done; return its text reply. (S10 dropped the
         # retry with every schema after a tool-less first turn: in 11 eval cases
@@ -805,6 +825,19 @@ def _agent_turns(user_prompt: str, status, plan: dict | None, pending: dict | No
             name = func.get("name", "")
             args = _tc_args(tc)
 
+            # A PDB id is not a protein name. On Ollama server 0.40.22
+            # qwen2.5:14b sent "load 1CRN, ..." to load_protein(name="1CRN"),
+            # whose UniProt search asks "which protein?" and stalls every
+            # later plan step (0.30.5 picked fetch_structure; 5 eval cases).
+            # Only an id the user typed, with a letter in it ("1433" is a
+            # gene family, not an id).
+            pid = str(args.get("name") or "").strip()
+            if (name == "load_protein" and re.fullmatch(r"[1-9][A-Za-z0-9]{3}", pid)
+                    and re.search(r"[A-Za-z]", pid)
+                    and re.search(rf"(?<![\w/]){re.escape(pid)}(?![\w/])", user_prompt, re.I)):
+                name, args = "fetch_structure", {"pdb_id": pid.upper()}
+                _log(f"🧭 load_protein('{pid}') is a PDB id — fetch_structure instead")
+
             # S12: a call that cannot join the waiting group runs after it, so
             # its gates see those results. A second call of one tool waits too
             # (find_pockets keeps its last run in session state) unless it is
@@ -1003,6 +1036,26 @@ def _agent_turns(user_prompt: str, status, plan: dict | None, pending: dict | No
                 )
                 tool_results.append({"tool": name, "result": _blocked(
                     "Blocked — use 'show' for representations, 'select' for highlights.")})
+                continue
+
+            # ── No "prepare first?" question the user never raised ──────────
+            # On the PC's CUDA build qwen2.5:14b answered "write Amber input
+            # files for a 50 ns run" (1CRN loaded) with ask_user("current
+            # structure or prepare first?") and stopped (eval
+            # jobs-setup-is-not-run). The setup tools run on an unprepared
+            # copy and say so in their result; rule 0e2 prepares first only
+            # when the user asked for it.
+            if (name == "ask_user" and not ran
+                    and re.search(r"\bprepar", json.dumps(args), re.I)
+                    and re.search(r"\b(amber|gromacs|md|molecular dynamics|simulation|topology)\b",
+                                  prompt_lower)
+                    and not re.search(r"\bprepar|\bclean|\bfix\b|\bprotonat", prompt_lower)):
+                _log("🚫 Blocked 'ask_user' — asked about preparing; the user only asked for setup")
+                tool_results.append({"tool": name, "result": _blocked(
+                    "Blocked — the user did not ask to prepare the structure and did not raise "
+                    "it. Do not ask: call the setup tool on the loaded structure now. Its "
+                    "result notes when a prepared copy would be better; mention that in the "
+                    "reply.")})
                 continue
 
             # ── No analysis of a job that is only held (S13) ────────────────

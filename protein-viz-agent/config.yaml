@@ -7,6 +7,7 @@
 # Environment variables still win over this file when set, matching every
 # other override already in this repo (see CLAUDE.md):
 #   OLLAMA_HOST         -- Ollama server address (all entry points)
+#   OLLAMA_FALLBACK_HOST -- server used when OLLAMA_HOST is unreachable
 #   PARORA_TEMPERATURE  -- sampling temperature (all entry points)
 #   PARORA_NUM_CTX      -- context window tokens (all entry points)
 #   PARORA_KEEP_ALIVE   -- how long Ollama keeps the model loaded (all entry points)
@@ -22,11 +23,21 @@
 # -- or the entry point will fail to reach it at chat time.
 
 ollama_host: http://localhost:11434
+# When ollama_host cannot be reached (a remote GPU box off the network), calls
+# go here instead; ignored when it equals ollama_host. Empty = no fallback.
+# Env: OLLAMA_FALLBACK_HOST.
+ollama_fallback_host: http://localhost:11434
 
 defaults:
   temperature: 0.0
   num_ctx: 16384
   keep_alive: 30m
+  # Ollama has no reply-length limit by default: a model stuck repeating
+  # itself generates until stopped (two qwen2.5:7b eval turns sat ~58 min
+  # with no log line, 2026-12-13). The longest reply seen in the S19
+  # captures was ~1.1k tokens. 0 turns either off.
+  num_predict: 2048       # tokens per reply (PARORA_NUM_PREDICT)
+  request_timeout: 300    # seconds per Ollama call (PARORA_REQUEST_TIMEOUT)
 
 # S16: server.py and app_lite.py run the same 78-tool agent as app.py, so
 # they get the same model. The old 3-tool agents ran on qwen2.5:7b and

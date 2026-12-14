@@ -1,0 +1,37 @@
+# S19 LoRA defaults for train.py (mlx-lm). CLI flags override.
+# Prompts are 2.5-12.5k tokens (system rules + offered tool schemas, mean
+# 6.4k) and the learned completions 20-400, so a step is dominated by reading
+# the prompt. Measured on the M2 Max (96 GB), 7B bf16, grad checkpointing:
+# LoRA on the last 16 layers 3.7 ms/token (≈24 s/row), all 28 layers
+# 5.1 ms/token (≈33 s/row); peak memory ~25 GB either way. One epoch of the
+# 1,426-row run-1 set: 16 layers ≈ 9.3 h, 28 layers ≈ 13 h.
+# An "iter" is one row (batch 1); 8 rows per optimizer update, so the lr
+# schedule counts updates: 1,426 rows / 8 ≈ 178.
+model: evals/finetune/work/base/Qwen2.5-7B-Instruct
+train: true
+data: evals/finetune/work/data
+adapter_path: evals/finetune/work/adapters/run1
+fine_tune_type: lora
+mask_prompt: true
+num_layers: 16
+batch_size: 1
+grad_accumulation_steps: 8
+iters: 1426               # one epoch
+learning_rate: 1.0e-4
+lr_schedule:
+  name: cosine_decay
+  warmup: 10
+  arguments: [1.0e-4, 168, 1.0e-6]
+lora_parameters:
+  keys: ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
+         "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"]
+  rank: 16
+  scale: 2.0              # alpha/rank = 32/16
+  dropout: 0.05
+max_seq_length: 16384
+grad_checkpoint: true
+val_batches: 40           # ~40 of 144 valid rows per check (~3 min)
+steps_per_report: 20
+steps_per_eval: 200
+save_every: 200
+seed: 19

@@ -264,12 +264,33 @@ class Harness:
             if type(hd) is logging.StreamHandler:
                 plog.removeHandler(hd)
         # Count model round trips per case without touching app.py.
+        # S19: with capture on, also keep each call's exact input and output
+        # (fine-tuning data) — the caller module says which part of the agent
+        # made it (loop, planner, critic, specialists).
         self.llm_calls = 0
+        self.capture = None                   # list while a case is captured
         chat = app.ollama_client.chat
 
         def counted(*a, **kw):
             self.llm_calls += 1
-            return chat(*a, **kw)
+            t0 = time.monotonic()
+            resp = chat(*a, **kw)
+            if self.capture is not None:
+                caller = sys._getframe(1).f_globals.get("__name__", "?")
+                self.capture.append({
+                    "caller": caller.rsplit(".", 1)[-1],
+                    "model": kw.get("model"),
+                    "messages": _plain(kw.get("messages", [])),
+                    "tools": _plain(kw.get("tools")),
+                    "format": _plain(kw.get("format")),
+                    "options": _plain(kw.get("options")),
+                    "think": kw.get("think"),
+                    "response": _plain(resp.get("message", {})),
+                    "eval_count": resp.get("eval_count"),
+                    "prompt_eval_count": resp.get("prompt_eval_count"),
+                    "seconds": round(time.monotonic() - t0, 2),
+                })
+            return resp
 
         app.ollama_client.chat = counted
 
@@ -348,6 +369,19 @@ class Harness:
                 "critic": copy.deepcopy(ss.get("agent_critic", [])),
                 "seconds": round(time.monotonic() - t0, 2),
                 "llm_calls": self.llm_calls - n0}
+
+
+def _plain(x):
+    """Ollama's pydantic messages/responses → plain JSON data (S19 capture)."""
+    if hasattr(x, "model_dump"):
+        return _plain(x.model_dump(exclude_none=True))
+    if isinstance(x, dict):
+        return {k: _plain(v) for k, v in x.items() if v is not None}
+    if isinstance(x, (list, tuple)):
+        return [_plain(v) for v in x]
+    if callable(x):
+        return getattr(x, "__name__", str(x))
+    return x
 
 
 def availability() -> dict:
@@ -458,6 +492,8 @@ def main():
     ap.add_argument("--repeat", type=int, default=1, help="run each case N times")
     ap.add_argument("--compare", type=Path, help="earlier report.json to diff against")
     ap.add_argument("--list", action="store_true", help="list cases and exit")
+    ap.add_argument("--capture", action="store_true",
+                    help="S19: write every model call's input/output to calls.jsonl")
     ap.add_argument("--no-skip", action="store_true",
                     help="run cases even when a required backend is missing")
     a = ap.parse_args()
@@ -518,6 +554,7 @@ def main():
                 results.append(r)
                 print(f"  ERR  {rid}: preload failed — {r['preload_errors'][0]}")
                 continue
+            calls = []
             for i, t in enumerate(c["turns"]):
                 if isinstance(t, dict) and t.get("new_session"):
                     h.reset()
@@ -525,13 +562,27 @@ def main():
                 prompt, expect = (t["prompt"], t.get("expect")) if isinstance(t, dict) else (t, None)
                 if i == len(c["turns"]) - 1:
                     expect = {**(expect or {}), **c["expect"]}
+                h.capture = [] if a.capture else None
                 tr = h.turn(prompt)
                 r["turns"].append(tr)
+                turn_ok = True
                 for label, ok, detail in score(expect or {}, tr["trace"], tr["reply"], tr["asked"], tr.get("plan"),
                                               tr.get("llm_calls")):
                     r["checks"].append({"turn": i + 1, "check": label,
                                         "passed": ok, "detail": detail})
+                    turn_ok = turn_ok and ok
+                for n, call in enumerate(h.capture or []):
+                    calls.append({"id": rid, "case": c["id"], "category": c["category"],
+                                  "turn": i + 1, "call": n, "turn_passed": turn_ok,
+                                  "trace": [{k: x.get(k) for k in ("tool", "args", "status", "ok",
+                                                                   "recovery", "agent")}
+                                            for x in tr["trace"]], **call})
+                h.capture = None
             r["passed"] = all(ch["passed"] for ch in r["checks"])
+            if calls:
+                with open(out_dir / "calls.jsonl", "a") as f:
+                    for call in calls:
+                        f.write(json.dumps({**call, "case_passed": r["passed"]}, default=str) + "\n")
             results.append(r)
             secs = sum(t["seconds"] for t in r["turns"])
             print(f"  {'PASS' if r['passed'] else 'FAIL'} {rid:<34} {secs:6.1f}s  "
@@ -539,7 +590,14 @@ def main():
                                for t in r["turns"] for x in t["trace"])[:90])
 
     print_summary(results, skipped, list(h.app.TOOL_GROUPS))
+    # Calls the fallback Ollama served (OLLAMA_FALLBACK_HOST): their latency
+    # is the other machine's, so a run with any is not a clean benchmark.
+    fallbacks = getattr(h.app.ollama_client, "fallbacks", 0)
+    if fallbacks:
+        print(f"  fallback calls {fallbacks} (served by {h.app.ollama_client.hosts[1]}, "
+              f"not {h.app.OLLAMA_HOST} — latency is mixed)")
     report = {"stamp": stamp, "model": h.app.MODEL, "think": h.app.THINK,
+              "ollama_host": h.app.OLLAMA_HOST, "fallback_calls": fallbacks,
               "specialists": h.app.SPECIALISTS_ON, "options": h.app.OLLAMA_OPTIONS,
               "cases_file": str(a.cases), "repeat": a.repeat, "backends": have,
               "skipped": skipped, "results": results}

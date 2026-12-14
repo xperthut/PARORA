@@ -220,6 +220,49 @@ def _tc_args(tc: dict) -> dict:
     return raw
 
 
+def _calls_from_text(content: str) -> list:
+    """
+    Tool calls the model wrote into its text instead of the tool_calls field.
+
+    qwen2.5:14b on Ollama 0.40.22's CUDA build (RTX 5070 Ti) answered
+    "net charge 0" with the content 'CallCheck\\n{"name": "parameterize_ligand",
+    "arguments": {...}}\\nCallCheck' and no tool call, so nothing ran and the
+    plan ended (eval plan-resume-after-question, 3 of 4 PC runs). Only a reply
+    that is nothing but such calls counts: every object must name a real tool,
+    and what is left around them must be a few stray tokens, not prose — a
+    reply that explains a call in words stays a reply.
+    """
+    if not content or '"name"' not in content:
+        return []
+    dec, calls, spans, i = json.JSONDecoder(), [], [], 0
+    while (i := content.find("{", i)) != -1:
+        try:
+            obj, end = dec.raw_decode(content, i)
+        except ValueError:
+            i += 1
+            continue
+        if not (isinstance(obj, dict) and obj.get("name") in TOOL_DISPATCH):
+            return []
+        args = obj.get("arguments", obj.get("parameters", {}))
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except ValueError:
+                return []
+        if not isinstance(args, dict):
+            return []
+        calls.append({"function": {"name": obj["name"], "arguments": args}})
+        spans.append((i, end))
+        i = end
+    rest = content
+    for a, b in reversed(spans):
+        rest = rest[:a] + " " + rest[b:]
+    rest = re.sub(r"</?tool_call>|```(?:json)?", " ", rest)
+    if not calls or len(rest.split()) > 4 or len(rest.strip()) > 40:
+        return []
+    return calls
+
+
 # ============================================================
 # Deterministic workflow pre-router
 # ============================================================

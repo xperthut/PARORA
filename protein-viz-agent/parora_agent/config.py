@@ -25,6 +25,7 @@ import uuid
 import requests
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import httpx
 from ollama import Client
 from analysis_tools import (
     summarize_chains_from_universe,
@@ -163,7 +164,63 @@ MODEL = _CFG["model"]
 # qwen2.5:7b). config.yaml's default of 16k is still far more than a turn of
 # this app ever uses and keeps the KV cache modest on top of the model's
 # quantized weights.
-OLLAMA_OPTIONS = {"temperature": _CFG["temperature"], "num_ctx": _CFG["num_ctx"]}
+def _ollama_options(cfg: dict) -> dict:
+    opts = {"temperature": cfg["temperature"], "num_ctx": cfg["num_ctx"]}
+    if cfg["num_predict"] > 0:       # cap a reply that never ends (config.yaml)
+        opts["num_predict"] = cfg["num_predict"]
+    return opts
+
+
+class _FallbackClient:
+    """
+    Ollama client that moves to a second server when the first cannot be
+    reached (OLLAMA_FALLBACK_HOST): a remote GPU box that drops off the Wi-Fi
+    sends the call to the local Ollama instead of failing the request. Only a
+    failed connection switches — a reached server that answers slowly still
+    runs into the request timeout. After a switch the fallback is used for
+    STICK seconds, so each call does not pay the connect timeout again.
+    `fallbacks` counts calls served by the fallback (the eval reports it:
+    those calls' latency is the other machine's).
+    """
+    STICK = 120
+
+    def __init__(self, primary: Client, fallback: Client, hosts: tuple):
+        self.primary, self.fallback, self.hosts = primary, fallback, hosts
+        self.fallbacks, self._until = 0, 0.0
+
+    def chat(self, *a, **kw):
+        if time.time() < self._until:
+            self.fallbacks += 1
+            return self.fallback.chat(*a, **kw)
+        try:
+            return self.primary.chat(*a, **kw)
+        except (ConnectionError, httpx.ConnectError, httpx.ConnectTimeout) as e:
+            log.warning("Ollama at %s unreachable (%s) — using %s for %d s",
+                        self.hosts[0], type(e).__name__, self.hosts[1], self.STICK)
+            self._until = time.time() + self.STICK
+            self.fallbacks += 1
+            return self.fallback.chat(*a, **kw)
+
+    def __getattr__(self, name):
+        return getattr(self.primary, name)
+
+
+def _ollama_client(cfg: dict):
+    # Per-call time limit (httpx read timeout): a stuck call fails as an
+    # "Ollama error" reply instead of holding the request for an hour. Connecting
+    # gets 10 s: a host that is gone otherwise holds the call for the full limit.
+    t = cfg["request_timeout"]
+    timeout = httpx.Timeout(t if t > 0 else None, connect=10)
+    primary = Client(host=cfg["ollama_host"], timeout=timeout)
+    fb = cfg.get("fallback_host") or ""
+    if not fb or fb.rstrip("/") == cfg["ollama_host"].rstrip("/"):
+        return primary
+    return _FallbackClient(primary, Client(host=fb, timeout=timeout),
+                           (cfg["ollama_host"], fb))
+
+
+OLLAMA_OPTIONS = _ollama_options(_CFG)
+REQUEST_TIMEOUT = _CFG["request_timeout"]
 
 # Hold the model in memory between messages, so a pause in the conversation
 # does not cost a reload from disk on the next one.
@@ -172,19 +229,21 @@ KEEP_ALIVE = _CFG["keep_alive"]
 # Reasoning models (qwen3) think before every tool call unless told not to;
 # None leaves the flag unsent for models that have no thinking mode.
 THINK = _CFG["think"]
-ollama_client = Client(host=OLLAMA_HOST)
+ollama_client = _ollama_client(_CFG)
 
 
 def configure(entry_point: str = "app") -> None:
     """Use config.yaml's settings for `entry_point` ("app", "app_lite", "server")."""
-    global _CFG, OLLAMA_HOST, MODEL, OLLAMA_OPTIONS, KEEP_ALIVE, THINK, ollama_client
+    global _CFG, OLLAMA_HOST, MODEL, OLLAMA_OPTIONS, KEEP_ALIVE, THINK, ollama_client, \
+        REQUEST_TIMEOUT
     _CFG = get_config(entry_point)
     OLLAMA_HOST = _CFG["ollama_host"]
     MODEL = _CFG["model"]
-    OLLAMA_OPTIONS = {"temperature": _CFG["temperature"], "num_ctx": _CFG["num_ctx"]}
+    OLLAMA_OPTIONS = _ollama_options(_CFG)
+    REQUEST_TIMEOUT = _CFG["request_timeout"]
     KEEP_ALIVE = _CFG["keep_alive"]
     THINK = _CFG["think"]
-    ollama_client = Client(host=OLLAMA_HOST)
+    ollama_client = _ollama_client(_CFG)
 
 
 

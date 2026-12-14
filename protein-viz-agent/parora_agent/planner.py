@@ -285,9 +285,10 @@ def _plan_follow_up(plan: dict) -> str:
         f["fix_offered"], f["tries"] = True, min(f.get("tries", 0), 1)
         return head + (
             f"Step {f['n']} failed: {f['note']}. The error names `{f['fix']}` as the fix. "
-            f"If the user's request (including any clarification) gives what `{f['fix']}` "
-            f"needs, call it now, then retry step {f['n']}; if it needs a value the user "
-            "has not given, do not invent one — say what is needed in the final reply.")
+            f"Call `{f['fix']}` now, then retry step {f['n']}. Pass only values the user's "
+            "request (including any clarification) gives; if it needs one the user has not "
+            "given, call it without that value — the tool asks the user itself. Never "
+            "invent the value.")
     retry = [s for s in plan["steps"] if s["status"] == "failed" and s.get("tries", 0) < 2]
     if retry:
         r = retry[0]

@@ -1,4 +1,6 @@
 # =============================================================================
+# Developer : Methun Kamruzzaman
+# Date      : 2026-12-05
 # Summary   : Local job runner for long tool work (suggestion.txt S13).
 #
 #             One directory per job under JOBS_DIR (default ./jobs):

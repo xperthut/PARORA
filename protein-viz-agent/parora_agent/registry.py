@@ -1,3 +1,7 @@
+# =============================================================================
+# Developer : Methun Kamruzzaman
+# Date      : 2026-12-07
+# =============================================================================
 """
 PARORA agent — Tool schemas sent to Ollama (TOOLS), TOOL_DISPATCH, argument coercion helpers.
 

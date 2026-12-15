@@ -1,4 +1,6 @@
 # =============================================================================
+# Developer : Methun Kamruzzaman
+# Date      : 2026-09-15
 # Summary : Shared logging setup for all three PARORA entry points
 #           (app.py, server.py, app_lite.py). Writes a rotating file under
 #           logs/ plus stdout (so `docker logs` / a terminal running run.sh

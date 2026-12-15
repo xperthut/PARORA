@@ -1,3 +1,7 @@
+# =============================================================================
+# Developer : Methun Kamruzzaman
+# Date      : 2026-12-07
+# =============================================================================
 """
 Where the agent keeps per-session state, and how it talks to whatever UI is
 running it (S16).

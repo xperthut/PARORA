@@ -1,3 +1,7 @@
+# =============================================================================
+# Developer : Methun Kamruzzaman
+# Date      : 2026-12-07
+# =============================================================================
 """
 PARORA agent — Scene/history blocks for the model, S5 working memory and recall.
 

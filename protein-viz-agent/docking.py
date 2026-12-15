@@ -1,4 +1,6 @@
 # =============================================================================
+# Developer : Methun Kamruzzaman
+# Date      : 2026-12-06
 # Summary   : Ligand docking (S14.2) — AutoDock Vina, run here, not just
 #             written as input files.
 #

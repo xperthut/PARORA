@@ -1,4 +1,6 @@
 # =============================================================================
+# Developer : Methun Kamruzzaman
+# Date      : 2026-09-22
 # Summary   : Real secondary-structure and fold/topology reporting.
 #
 #             Two independent sources, never blended into a guess:

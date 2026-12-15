@@ -1,3 +1,7 @@
+# =============================================================================
+# Developer : Methun Kamruzzaman
+# Date      : 2026-12-08
+# =============================================================================
 """
 PARORA agent — S17 persistent projects: save, reopen by prompt, report export.
 

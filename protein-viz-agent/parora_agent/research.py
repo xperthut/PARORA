@@ -1,3 +1,7 @@
+# =============================================================================
+# Developer : Methun Kamruzzaman
+# Date      : 2026-12-14
+# =============================================================================
 """
 PARORA agent — S20 goal-level research mode.
 
@@ -200,6 +204,23 @@ def _research_drop(phases: list, drop) -> list:
     return flat
 
 
+_Q_DISTANCE = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)\s*(?:Å|A\b|angstroms?|ångströms?)", re.I)
+_Q_NUMBER = re.compile(r"(?<![\w.])\d+(?:\.\d+)?(?![\w.])")
+
+
+def _scrub_question(text: str, known: set) -> str:
+    """
+    A question's invented numbers, worded away instead of left as "?". The
+    step scrub (number gate) keeps "?" — a step's goal feeds the tool loop —
+    but a question is read by the user: qwen2.5:14b asked "what are the
+    residues within ? Å of erlotinib?" on a 4 Å cutoff it had invented.
+    """
+    text = _Q_DISTANCE.sub(
+        lambda m: m.group() if m.group(1) in known else "the cutoff distance", text)
+    text = _Q_NUMBER.sub(lambda m: m.group() if m.group() in known else "", text)
+    return re.sub(r"\s{2,}", " ", text).strip()
+
+
 def _research_draft(goal: str, note: str = "") -> dict | None:
     """
     One JSON call: the goal as questions and phases of steps. The files it
@@ -255,7 +276,10 @@ def _research_draft(goal: str, note: str = "") -> dict | None:
     # ride into the request as if the user had given it (number gate).
     known = set(re.findall(r"\d+", f"{goal}\n{_state_block()}"))
     scrub = lambda s: re.sub(r"\d+", lambda m: m.group() if m.group() in known else "?", s)
-    questions = [scrub(q) for q in questions]
+    # A question is user-facing prose, not a tool argument: the bare "?" the
+    # step scrub leaves read as a typo ("the residues within ? Å of erlotinib"),
+    # so an invented number is worded away there instead.
+    questions = [_scrub_question(q, known) for q in questions]
     phases, n = [], 0
     for ph in (raw.get("phases") or []):
         if not isinstance(ph, dict):
@@ -303,7 +327,13 @@ def _research_draft(goal: str, note: str = "") -> dict | None:
         if loaded and s["tool"] in loaders:
             ids = {t.upper() for t in _recipe_pdb_ids(s["goal"])}
             if not ids or ids <= loaded:
-                s["tool"], s["note"] = "", "already loaded"
+                # Done, not pending: nothing will ever tick a tool-less step,
+                # and the report's checklist showed it open ("☐ 1. Load the
+                # structure 1M17 — already loaded"), so a finished plan read
+                # as incomplete. "done" also keeps its dependents alive, which
+                # "skipped" would cascade over (_research_run).
+                s["tool"], s["note"], s["status"] = "", "already loaded", "done"
+                s["question"] = 0
     # Same trap one step later: a UniProt lookup written as the protein's name.
     # protein_function('crambin') found no exact human match and asked, with
     # the file's own DBREF accession sitting in the Scene. Pinned here, and
@@ -323,7 +353,9 @@ def _research_draft(goal: str, note: str = "") -> dict | None:
         for s in flat:
             if s["tool"] in loaders:
                 s["tool"] = "" if seen_load else "fetch_structure"
-                s["note"] = "loaded by an earlier step" if seen_load else s["note"]
+                if seen_load:
+                    s["note"], s["status"], s["question"] = (
+                        "loaded by an earlier step", "done", 0)
                 if not seen_load:
                     s["recipe"] = "research"
                     s["args"], s["args_force"] = {"pdb_id": goal_ids[0]}, True
@@ -372,10 +404,33 @@ def _research_draft(goal: str, note: str = "") -> dict | None:
     }
 
 
+# What each write step leaves on disk, as a thing rather than an action:
+# _WRITE_WHAT is the confirm card's "I will …" wording, and read as the plan's
+# output it said "Produces: run a docking job and write the poses".
+_RESEARCH_OUTPUT = {
+    "save_structure":        "a PDB copy of the structure",
+    "remove_solvent":        "a solvent-free PDB copy",
+    "prepare_structure":     "a prepared (cleaned-up) PDB copy",
+    "parameterize_ligand":   "ligand parameter files (mol2/frcmod)",
+    "setup_amber":           "Amber input files (prmtop/inpcrd) and a zip",
+    "setup_gromacs":         "GROMACS input files and a zip",
+    "setup_rosetta_docking": "Rosetta docking input files and a zip",
+    "setup_qm":              "a QM input file",
+    "setup_oniom":           "a Gaussian QM/MM (ONIOM) input file",
+    "orient_membrane":       "a membrane-oriented PDB copy",
+    "build_membrane":        "a packed membrane system",
+    "render_image":          "a rendered image (PNG)",
+    "dock_ligand":           "docking poses (poses.sdf) and a complex PDB",
+    "predict_structure":     "a predicted model PDB (pLDDT in the B-factor column)",
+    "run_simulation":        "a trajectory (traj.dcd) and the job's logs",
+}
+
+
 def _research_outputs(steps: list) -> list:
-    """What the plan writes, from its write steps (_WRITE_WHAT), not the model."""
+    """What the plan writes, from its write steps, never from the model."""
     return list(dict.fromkeys(
-        _WRITE_WHAT.get(s["tool"], s["tool"].replace("_", " "))
+        _RESEARCH_OUTPUT.get(s["tool"])
+        or _WRITE_WHAT.get(s["tool"], s["tool"].replace("_", " "))
         for s in steps if s["tool"] in WRITE_TOOLS))
 
 
@@ -650,6 +705,11 @@ def _research_keep_findings(rec: dict, ph: dict) -> None:
     for s in ph["steps"]:
         if s["status"] not in ("done", "failed", "skipped"):
             continue
+        # A step neutralised at draft time (the structure was already loaded)
+        # ran no tool and left no fact: it belongs in the checklist, not in
+        # the evidence.
+        if not s["tool"] and s["status"] == "done":
+            continue
         if any(f["step"] == s["n"] for f in rec["findings"]):
             continue
         mine = [f for f in facts if f["tool"] == s["tool"]]
@@ -714,10 +774,22 @@ def _research_answers(rec: dict) -> list:
     """One answer per question, written from the findings (one JSON call)."""
     if not rec["questions"]:
         return []
-    ev = []
+    # Evidence per question, not one pool: with every line in one block
+    # qwen2.5:14b answered "what is the ΔΔG of those mutations?" from the
+    # conservation step tagged to it and quoted the ΔΔG step's number, so the
+    # report's answer contradicted the evidence printed under it.
+    by_q: dict = {}
     for f in rec["findings"]:
-        ev.append(f"[step {f['step']} {f['tool'] or 'words'} — {f['status']}] "
-                  f"{f['goal']}: {f['evidence'][:1200]}")
+        by_q.setdefault(f["question"], []).append(
+            f"[step {f['step']} {f['tool'] or 'words'} — {f['status']}] "
+            f"{f['goal']}: {f['evidence'][:1200]}")
+    ev = []
+    for i in range(1, len(rec["questions"]) + 1):
+        ev.append(f"EVIDENCE FOR Q{i}:")
+        ev += by_q.get(i) or ["(no step of the plan produced evidence for this question)"]
+    if by_q.get(0):
+        ev.append("OTHER STEPS (context — evidence for no question):")
+        ev += by_q[0]
     system = (
         "You write the findings of a protein-structure investigation. Return JSON "
         "{\"answers\": [{\"question\", \"answer\"}]} with one entry per numbered QUESTION. "
@@ -728,10 +800,18 @@ def _research_answers(rec: dict) -> list:
         "evidence is (the measurement or prediction) rather than the tool; if the evidence "
         "does not answer the question, say plainly that it does not and what is missing. "
         "Never state a prediction as a measurement and never add a claim no evidence line "
-        "supports.")
+        "supports. Answer each question from the evidence listed under THAT question only; "
+        "another question's evidence is not an answer to this one.")
+    limits = _research_limits(rec)
     user = (f"GOAL: {rec['goal']}\n\nQUESTIONS:\n"
             + "\n".join(f"{i}. {q}" for i, q in enumerate(rec["questions"], 1))
             + "\n\nEVIDENCE:\n" + "\n".join(ev)[:12000]
+            # The same limits the report prints and the S7 critic enforces: the
+            # answers are written by this call and never pass the critic, so
+            # "M769A is predicted to cause resistance" came out of a +2.45
+            # kcal/mol ΔΔG, which says nothing about drug binding.
+            + ("\n\nLIMITS of this evidence — write no claim these rule out:\n"
+               + "\n".join(f"- {t}" for t in limits) if limits else "")
             + f"\n\nSCENE:\n{_state_block()[:2000]}")
     try:
         response = ollama_client.chat(
@@ -744,7 +824,11 @@ def _research_answers(rec: dict) -> list:
     except Exception as e:                                  # noqa: BLE001
         _log(f"⚠️ Research findings call failed ({e})", logging.WARNING)
         return []
-    evidence_text = "\n".join(ev) + "\n" + _state_block()
+    # The Scene given to the fact check must carry the structures and chains,
+    # not the memory block: every earlier phase's result is a remembered fact,
+    # so a number borrowed from another question's step still counted as
+    # supported (the ΔΔG of Q3 answered Q4 unflagged).
+    scene = _state_block().split("Remembered results of earlier requests")[0]
     out = []
     for a in (raw.get("answers") or []):
         if not isinstance(a, dict):
@@ -753,7 +837,9 @@ def _research_answers(rec: dict) -> list:
         text = str(a.get("answer") or "").strip()
         if not text or not isinstance(i, (int, float)) or not 1 <= int(i) <= len(rec["questions"]):
             continue
-        bad = _unsupported_facts(text, evidence_text)
+        # Checked against this question's own evidence: against the whole pool
+        # a number borrowed from another question's step passed as supported.
+        bad = _unsupported_facts(text, "\n".join(by_q.get(int(i)) or []) + "\n" + scene)
         out.append({"question": int(i), "answer": text[:1200], "unsupported": bad})
     return out
 

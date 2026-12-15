@@ -1,4 +1,6 @@
 # =============================================================================
+# Developer : Methun Kamruzzaman
+# Date      : 2026-09-25
 # Summary   : Structure-based fold/homology search (Foldseek).
 #
 #             Answers "what known structures does this look like" from the

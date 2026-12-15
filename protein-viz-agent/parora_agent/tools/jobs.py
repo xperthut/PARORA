@@ -1,3 +1,7 @@
+# =============================================================================
+# Developer : Methun Kamruzzaman
+# Date      : 2026-12-07
+# =============================================================================
 """
 PARORA agent — S13 jobs: run_simulation, job_status, cancel_job, analyze_trajectory.
 

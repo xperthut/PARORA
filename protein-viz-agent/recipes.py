@@ -1,3 +1,7 @@
+# =============================================================================
+# Developer : Methun Kamruzzaman
+# Date      : 2026-12-06
+# =============================================================================
 """
 Workflow recipes (S15): named, parameterised step lists for the expert tasks
 that are the same chain every time — a binding-site report, MD prep, a

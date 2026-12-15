@@ -1,3 +1,7 @@
+# =============================================================================
+# Developer : Methun Kamruzzaman
+# Date      : 2026-12-07
+# =============================================================================
 """
 PARORA agent — Simulation setup helpers and tools: Amber, GROMACS, Rosetta, QM, ONIOM, ligand parameters.
 

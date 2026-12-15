@@ -1,3 +1,7 @@
+# =============================================================================
+# Developer : Methun Kamruzzaman
+# Date      : 2026-09-18
+# =============================================================================
 """
 Shared local-model configuration for all three PARORA entry points.
 

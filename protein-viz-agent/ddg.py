@@ -1,4 +1,6 @@
 # =============================================================================
+# Developer : Methun Kamruzzaman
+# Date      : 2026-12-06
 # Summary   : Mutation ΔΔG from a real force field (S14.4) — FoldX or Rosetta
 #             cartesian_ddg, when the user has one installed.
 #

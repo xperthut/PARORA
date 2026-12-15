@@ -1,3 +1,7 @@
+# =============================================================================
+# Developer : Methun Kamruzzaman
+# Date      : 2026-12-07
+# =============================================================================
 """
 PARORA agent — Protein lookup (UniProt -> PDB), clarification questions, load_protein.
 

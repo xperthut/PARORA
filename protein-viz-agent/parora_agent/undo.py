@@ -1,3 +1,7 @@
+# =============================================================================
+# Developer : Methun Kamruzzaman
+# Date      : 2026-12-07
+# =============================================================================
 """
 PARORA agent — S9 confirm-before-write and undo; write/parallel/scene-wipe tool sets.
 

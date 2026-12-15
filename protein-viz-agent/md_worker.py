@@ -1,4 +1,6 @@
 # =============================================================================
+# Developer : Methun Kamruzzaman
+# Date      : 2026-12-05
 # Summary   : Runs one MD job (S13) as its own process, so the app can queue,
 #             watch and cancel it without holding a Python thread on OpenMM.
 #

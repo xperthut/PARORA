@@ -1,3 +1,7 @@
+# =============================================================================
+# Developer : Methun Kamruzzaman
+# Date      : 2026-12-07
+# =============================================================================
 """
 PARORA agent — Text labels, PyMOL rendering, NGL->MDAnalysis selection approximation.
 

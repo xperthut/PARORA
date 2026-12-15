@@ -1,3 +1,7 @@
+# =============================================================================
+# Developer : Methun Kamruzzaman
+# Date      : 2026-12-07
+# =============================================================================
 """
 PARORA agent — MDAnalysis-backed analysis tools (chains, residues, B-factors, contacts, salt bridges, H-bonds).
 

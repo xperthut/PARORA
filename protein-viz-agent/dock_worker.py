@@ -1,4 +1,6 @@
 # =============================================================================
+# Developer : Methun Kamruzzaman
+# Date      : 2026-12-06
 # Summary   : AutoDock Vina docking worker (S14.2). Runs inside the docking
 #             interpreter (vina + meeko + rdkit, NOT the Streamlit env), reads
 #             a JSON job on stdin, docks one ligand into one box, and prints

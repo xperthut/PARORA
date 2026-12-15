@@ -1,4 +1,8 @@
 #!/usr/bin/env python
+# =============================================================================
+# Developer : Methun Kamruzzaman
+# Date      : 2026-10-07
+# =============================================================================
 """
 Replay real failed tool calls through the recovery ladder (suggestion.txt S8).
 

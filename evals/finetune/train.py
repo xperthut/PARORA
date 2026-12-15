@@ -1,4 +1,8 @@
 #!/usr/bin/env python
+# =============================================================================
+# Developer : Methun Kamruzzaman
+# Date      : 2026-12-10
+# =============================================================================
 """
 S19: LoRA fine-tune with mlx-lm on build_dataset.py's rendered rows.
 

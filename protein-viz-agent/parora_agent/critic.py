@@ -1,3 +1,7 @@
+# =============================================================================
+# Developer : Methun Kamruzzaman
+# Date      : 2026-12-07
+# =============================================================================
 """
 PARORA agent — S7 self-check / critic pass.
 
@@ -54,7 +58,8 @@ _CRITIC_SCHEMA = {
 _CRITIC_LIMITS = [
     ({"predict_mutation_effect"},
      "An ESM-2 score is a sequence-model prediction: stating as certain that a mutation "
-     "damages, destroys or preserves function or stability, or giving a ΔΔG, overclaims."),
+     "damages, destroys or preserves function or stability, giving a ΔΔG, or calling it a "
+     "drug-resistance mutation, overclaims."),
     ({"bfactor_summary", "select_by_bfactor"},
      "B-factors are crystallographic displacement (mobility, disorder or model error) in "
      "one crystal: stating that a region moves or is flexible in solution as fact overclaims."),
@@ -94,6 +99,8 @@ _CRITIC_LIMITS = [
     ({"compute_ddg"},
      "A FoldX or Rosetta ΔΔG is an empirical prediction with about 1 kcal/mol error: "
      "quoting it as a measured ΔΔG, or reading a difference under that error as real, "
+     "overclaims. It is the stability of the fold only — calling a mutation a cause of "
+     "drug resistance, or a change in ligand binding, affinity or activity, from a ΔΔG "
      "overclaims."),
     ({"search_literature"},
      "Europe PMC records are other people's published findings, and abstracts are not "

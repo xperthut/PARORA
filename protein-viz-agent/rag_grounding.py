@@ -1,3 +1,7 @@
+# =============================================================================
+# Developer : Methun Kamruzzaman
+# Date      : 2026-09-19
+# =============================================================================
 """
 Small on-device retrieval store for few-shot tool-call grounding (P4 in
 todo.txt).

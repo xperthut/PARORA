@@ -1,3 +1,7 @@
+# =============================================================================
+# Developer : Methun Kamruzzaman
+# Date      : 2026-12-07
+# =============================================================================
 """
 PARORA agent — S10 tool retrieval: TOOL_GROUPS, ranking, offered tools, list_more_tools.
 

@@ -1,4 +1,6 @@
 # =============================================================================
+# Developer : Methun Kamruzzaman
+# Date      : 2026-12-06
 # Summary   : Literature search (S14.5) — Europe PMC REST API.
 #
 #             "What is known about residue X / this ligand" is answered from

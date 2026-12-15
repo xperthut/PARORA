@@ -1,3 +1,7 @@
+# =============================================================================
+# Developer : Methun Kamruzzaman
+# Date      : 2026-12-07
+# =============================================================================
 """
 PARORA agent — S14 tools: conservation, docking, structure prediction, ddG, literature.
 
@@ -228,6 +232,25 @@ def _conserved_target(spec: str):
 
 # ── S14.2 Docking (AutoDock Vina) ────────────────────────────────────────────
 
+def _in_box(point, center, size) -> bool:
+    """Is a point inside the docking box?"""
+    return all(abs(float(p) - float(c)) <= float(s) / 2 for p, c, s in zip(point, center, size))
+
+
+def _deposited_code(query: str, entry: dict, box_for_resname) -> str:
+    """
+    The resname this file holds for the molecule about to be docked, if it
+    holds it at all: a component code as typed, else the name resolved through
+    the file's own HETNAM/HETSYN records ('erlotinib' → AQ4).
+    """
+    q = (query or "").strip()
+    if not q:
+        return ""
+    if re.fullmatch(r"[A-Za-z0-9]{1,3}", q) and box_for_resname(q.upper())[0] is not None:
+        return q.upper()
+    return (_ligand_by_name(q, entry) or "").upper()
+
+
 def _dock_site(entry: dict, site: str, ligand_code: str):
     """
     Where to dock: (center, size, crystal_resname, label) or (None, ..., result).
@@ -258,7 +281,20 @@ def _dock_site(entry: dict, site: str, ligand_code: str):
             center, size = dk.box_from_points(pts)
             if center is None:
                 return None, None, "", _fail(f"Could not work out a box for '{spec}'.")
-            return center, size, "", f"{err.split(' (')[0]} (fpocket)"
+            label = f"{err.split(' (')[0]} (fpocket)"
+            # That pocket may BE the site of the deposited copy of this very
+            # molecule: fpocket searches a protein-only copy, so erlotinib's
+            # own pocket in 1M17 comes back as "pocket 2" and docking it there
+            # left the deposited AQ4 sitting in the receptor and reported no
+            # redock RMSD — throwing away the one honest check this target
+            # offers. The requested box is kept; the deposited copy becomes
+            # the reference (and is taken out of the receptor downstream).
+            code = _deposited_code(ligand_code, entry, box_for_resname)
+            if code:
+                here, _ = box_for_resname(code)
+                if here is not None and _in_box(here, center, size):
+                    return center, size, code, f"{label}, where {code} is bound in this file"
+            return center, size, "", label
         if err:
             # "dock benzamidine into its own binding site" became site='pocket 1'
             # before any find_pockets ran (S18 eval). When the ligand being

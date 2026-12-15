@@ -1,4 +1,8 @@
 #!/usr/bin/env python
+# =============================================================================
+# Developer : Methun Kamruzzaman
+# Date      : 2026-09-28
+# =============================================================================
 """
 PARORA agent evaluation harness (suggestion.txt S1).
 

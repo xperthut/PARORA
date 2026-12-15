@@ -1,4 +1,6 @@
 # =============================================================================
+# Developer : Methun Kamruzzaman
+# Date      : 2026-12-06
 # Summary   : Structure prediction (S14.3) — ESMFold, run locally.
 #
 #             Streamlit-side bridge to fold_worker.py, which runs in the

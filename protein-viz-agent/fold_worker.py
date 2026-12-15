@@ -1,4 +1,6 @@
 # =============================================================================
+# Developer : Methun Kamruzzaman
+# Date      : 2026-12-06
 # Summary   : ESMFold structure-prediction worker (S14.3). Runs inside the
 #             torch + transformers interpreter (NOT the Streamlit env), reads
 #             a JSON job on stdin, folds one sequence, writes a PDB, and

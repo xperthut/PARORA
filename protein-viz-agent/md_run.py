@@ -1,4 +1,6 @@
 # =============================================================================
+# Developer : Methun Kamruzzaman
+# Date      : 2026-12-05
 # Summary   : Run and analyse short MD jobs (suggestion.txt S13).
 #
 #             simulation.py writes inputs; this module runs them. The engine is

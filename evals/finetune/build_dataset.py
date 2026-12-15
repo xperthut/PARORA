@@ -1,4 +1,8 @@
 #!/usr/bin/env python
+# =============================================================================
+# Developer : Methun Kamruzzaman
+# Date      : 2026-12-09
+# =============================================================================
 """
 S19: build a LoRA fine-tuning set from captured model calls.
 

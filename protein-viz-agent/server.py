@@ -1,5 +1,6 @@
 # =============================================================================
 # Developer : Methun Kamruzzaman
+# Date      : 2026-06-04
 # Summary   : PARORA — FastAPI front end for the shared agent (S16).
 #             The agent itself (tools, loop, planner, gates, recovery, critic)
 #             is parora_agent.core, the same one app.py runs; this file only

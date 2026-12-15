@@ -1,3 +1,7 @@
+# =============================================================================
+# Developer : Methun Kamruzzaman
+# Date      : 2026-12-07
+# =============================================================================
 """
 PARORA agent — ToolResult and its builders (_ok/_fail/_blocked/_skipped), model-side truncation.
 

@@ -1,4 +1,6 @@
 # =============================================================================
+# Developer : Methun Kamruzzaman
+# Date      : 2026-09-26
 # Summary   : Binding-pocket / druggability detection (fpocket).
 #
 #             Answers "where could something bind" from the fold itself,

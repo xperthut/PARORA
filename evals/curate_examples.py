@@ -1,4 +1,8 @@
 #!/usr/bin/env python
+# =============================================================================
+# Developer : Methun Kamruzzaman
+# Date      : 2026-10-22
+# =============================================================================
 """
 Grow protein-viz-agent/rag_examples.json from real use (suggestion.txt S11).
 

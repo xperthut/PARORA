@@ -1,4 +1,6 @@
 # =============================================================================
+# Developer : Methun Kamruzzaman
+# Date      : 2026-12-06
 # Summary   : Per-residue evolutionary conservation (S14.1).
 #
 #             MMseqs2 (Steinegger & Söding 2017) searches a chain's sequence

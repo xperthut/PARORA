@@ -20,14 +20,25 @@ _UNDO_ONLY = re.compile(
 def run_agent(user_prompt: str, status=None) -> str:
     """
     One chat request: a project phrase ("continue my KRAS analysis", "export
-    a report") is handled without the model; anything else runs undoably and
-    the project is saved after it (S17, persist.py).
+    a report") is handled without the model; a research goal, or an answer to
+    a research plan, runs the S20 mode (research.py); anything else runs
+    undoably and the project is saved after it (S17, persist.py).
     """
     reply = _project_command(user_prompt)
     if reply is not None:
         return reply
+    reply = _research_command(user_prompt, status)
+    if reply is not None:
+        _after_request(user_prompt, reply)
+        return reply
     reply = _run_agent_undoable(user_prompt, status)
     _after_request(user_prompt, reply)
+    # S20: that request may have answered the question a research phase was
+    # waiting on — the rest of the plan then goes on from here.
+    more = _research_resume(status)
+    if more is not None:
+        reply = f"{reply}\n\n{more}"
+        _after_request(user_prompt, reply)
     return reply
 
 
@@ -477,10 +488,21 @@ def _agent_turns(user_prompt: str, status, plan: dict | None, pending: dict | No
         _log(f"🧭 Held write(s) {write_hold['tools']}: "
              + ("confirmed" if confirmed_tools else "declined" if declined_tools
                 else "no answer — new request"))
+    # S20: a "no" inside a research run has to outlast the request it answered.
+    # The phase is re-entered when the run resumes, and without this it asked
+    # the same job card again — the user could never say no to it.
+    if state.get("research"):
+        if declined_tools:
+            state["research_declined"] = sorted(
+                set(state.get("research_declined") or ()) | declined_tools)
+        declined_tools |= set(state.get("research_declined") or ())
     # S15: asking for a recipe by name asks for the files its steps write
     # (the binding-site report's figure, md_prep's topology) — not held for a
     # Yes / No. Jobs and overwrites are still asked; "always" still asks.
     confirmed_tools |= _recipe_writes(plan) - declined_tools
+    # S20: the one approval of a research plan confirms its phases' writes the
+    # same way (research.py sets this per phase; jobs and overwrites still ask).
+    confirmed_tools |= set(state.get("research_confirmed") or ()) - declined_tools
 
     # Gate: Foldseek's two costly options are the user's call, never the
     # model's — uploading their coordinates to a third-party server, and a
@@ -1138,16 +1160,36 @@ def _agent_turns(user_prompt: str, status, plan: dict | None, pending: dict | No
             # blind guess there (setup_amber on '_PREP1CRN') is left to fail
             # and get its retry instead.
             step = _plan_step_for(plan, name) if plan else None
+            # S20: the draft pins a UniProt lookup to the file's DBREF only if
+            # the file was loaded at draft time. From a fresh session the load
+            # is step 1 of the same phase, so 1UBQ's protein_function('ubiquitin')
+            # asked which human protein was meant. Pinned here, once loaded.
+            if (step and plan.get("research") and name in _UNIPROT_STEP_TOOLS
+                    and not step.get("args_force")):
+                acc = _research_accession()
+                if acc:
+                    step["recipe"], step["args"], step["args_force"] = "research", {"name": acc}, True
             if step and step.get("recipe") and step.get("args"):
                 # S15: a recipe step's arg hints come from the user's words and
                 # the file; one the model left out is filled in (qwen2.5:14b
                 # dropped chain 'B' from "B/H92A" and scored chain A).
                 # A generic "the ligand" is replaced too: sent in the same turn
                 # as the load, it was the old hint, before the file named BEN.
+                # S20: a research step's hint is pinned from the scene, not
+                # from words, so it wins over the model's own argument.
                 filled = {k: v for k, v in step["args"].items()
-                          if k not in args or args[k] in ("", None)
+                          if step.get("args_force") or k not in args or args[k] in ("", None)
                           or (_GENERIC_LIGAND.fullmatch(str(args[k]).strip())
                               and not _GENERIC_LIGAND.fullmatch(str(v).strip()))}
+                filled = {k: v for k, v in filled.items() if args.get(k) != v}
+                # ...but never over a value the user wrote: after "which of the
+                # entries P62988 was split into?" the answer P0CG47 must stand.
+                # Accession-shaped only: the goal itself says "ubiquitin", and a
+                # name like that is exactly what the pin is there to replace.
+                if step.get("args_force"):
+                    filled = {k: v for k, v in filled.items()
+                              if not (_UNIPROT_ACC.fullmatch(str(args.get(k) or "").strip())
+                                      and str(args[k]).strip().upper() in user_prompt.upper())}
                 if filled:
                     args.update(filled)
                     _log(f"📜 Filled {name} args from recipe step {step['n']}: {filled}")
@@ -1397,6 +1439,23 @@ def _finish_reply(reply: str, final_text: str, ran: list, plan: dict | None,
               if r.ok and r.data.get("redock_verdict")]
     if docked and docked[-1]["redock_verdict"] not in reply:
         reply += f"\n\n_Vina: {docked[-1]['redock_verdict']}_"
+    # S14: an ESMFold model's confidence. In a 5-step multihard plan the
+    # coordinator said "colored by B-factor to represent confidence" and
+    # dropped the mean pLDDT and pTM the tool returned (eval
+    # hard-fold-sequence-pocket-lit, two runs) — so they ride along.
+    folded = [r.data for r in _ran("predict_structure")
+              if r.ok and r.data.get("summary")]
+    if folded:
+        d = folded[-1]
+        low = d.get("low_confidence_ranges") or []
+        line = f"ESMFold prediction, not an experimental structure: {d['summary']}"
+        if low:
+            shown = ", ".join(f"{a}-{b}" if a != b else str(a) for a, b in low[:10])
+            line += (f"; below pLDDT 70: residues {shown}"
+                     + (f" and {len(low) - 10} more range(s)" if len(low) > 10 else ""))
+        else:
+            line += "; every residue at or above pLDDT 70"
+        reply += f"\n\n_{line}._"
     # Same for an Amber build: force field, charge and disulfide count.
     amber = [r.data for r in _ran("setup_amber") if r.ok and r.data.get("summary")]
     if amber and amber[-1]["summary"] not in reply:

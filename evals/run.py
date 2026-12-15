@@ -24,7 +24,7 @@ Case format (one JSON object per line; '#'-lines and blank lines ignored):
     id        unique slug
     category  lookup | multistep | plan | ambiguity | destructive | recovery |
               guardrail | multiturn | selfcheck | parallel | jobs | science |
-              recipe | project | multidomain | multihard
+              recipe | project | multidomain | multihard | research
     groups    TOOL_GROUPS names the case exercises (coverage report)
     source    "log" (seeded from logs/parora.log) or "synthetic"
     requires  optional: network, fpocket, foldseek, esm, dssp, pymol, amber, openmm,

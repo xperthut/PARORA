@@ -50,10 +50,14 @@ PROJECT_KEYS = tuple(dict.fromkeys(SCENE_KEYS + (
     "foldseek_online_ok",
     # A question still waiting for its answer rides along, so the first
     # message after a reopen can answer it.
-    "clarify", "plan_paused", "write_hold", "foldseek_pending")))
+    "clarify", "plan_paused", "write_hold", "foldseek_pending",
+    # S20: the research plan, its findings and where the run stopped, so a
+    # plan paused for the user's answer survives a reopen like any question.
+    "research", "research_pending", "research_declined")))
 # Not in `defaults`: dropped on reopen when the project has none.
 _TRANSIENT_KEYS = ("clarify", "plan_paused", "write_hold", "foldseek_pending",
-                   "foldseek_online_ok")
+                   "foldseek_online_ok", "research", "research_pending",
+                   "research_declined")
 PROJECT_FILE_MB = float(os.environ.get("PARORA_PROJECT_FILE_MB", "50") or 50)
 _IMAGE_EXT = {".png", ".jpg", ".jpeg", ".svg", ".gif"}
 

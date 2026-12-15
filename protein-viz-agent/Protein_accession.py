@@ -799,6 +799,24 @@ def profile(accession: str, enrich: bool = True):
     except LookupFailed as e:
         return None, str(e)
 
+    # An inactive (merged/demerged) accession comes back as a shell with no
+    # function, sequence or structures — 1UBQ's DBREF P62988 read as "may be
+    # uncharacterized". One replacement is followed; several are named.
+    if entry.get("entryType") == "Inactive":
+        why = entry.get("inactiveReason") or {}
+        to = [a for a in why.get("mergeDemergeTo") or [] if a and a.upper() != acc]
+        if len(to) == 1:
+            prof, err = profile(to[0], enrich)
+            if prof:
+                prof["replaced_accession"] = acc
+            return prof, err
+        kind = str(why.get("inactiveReasonType") or "inactive").lower()
+        return None, (f"UniProt accession {acc} is no longer active ({kind}"
+                      + (f" into {', '.join(to)}" if to else "")
+                      + "), so it has no annotation of its own. "
+                      + (f"Use one of {', '.join(to)} instead." if to else
+                         "Look the protein up by name instead."))
+
     base = protein_row(entry)
     length = base["length"]
     domains = _domains_of(entry)

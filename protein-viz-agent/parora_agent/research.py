@@ -1,0 +1,827 @@
+"""
+PARORA agent — S20 goal-level research mode.
+
+Part of the shared agent core (S16). Every module of parora_agent shares one
+namespace: it star-imports the module before it (so module-level code sees
+what was defined earlier, as in the single file this came from), and
+parora_agent.core links all names into every module once all are imported,
+so functions may call anything defined later. Import the agent through
+parora_agent.core, never a single module.
+
+S6 plans a request's steps; S20 plans an *investigation*. The user gives a
+goal ("characterise how erlotinib binds 1M17 and which mutations could cause
+resistance"), not steps. One drafting call turns that goal into a research
+plan — the questions it answers, phases of steps, the files it will produce,
+and a time budget from the real cost of each step (md_run.estimate for a job,
+measured seconds for FoldX, fpocket, Foldseek) — which the user approves ONCE.
+The run then works through the phases on the S18 specialists (so every gate,
+recovery, confirm, plan tick and S7 critic still applies), pausing only at
+real decision points: a question a tool asks, a failed phase, or the budget
+overrun. The reply is a report with a finding per question, the evidence (the
+tool call and its numbers) under each, and the limits of that evidence.
+
+Nothing here adds a tool schema, a system-prompt rule or a RAG example, so a
+non-research request's model input stays byte-identical to pre-S20 — the S17
+precedent: whole-message phrases are matched by regex, without the model.
+PARORA_RESEARCH=0 turns the mode off; PARORA_RESEARCH_BUDGET sets the default
+budget in minutes.
+"""
+
+from parora_agent.persist import *  # noqa: F401,F403
+
+
+RESEARCH_ON = os.getenv("PARORA_RESEARCH", "1").strip().lower() not in (
+    "0", "false", "off", "no")
+RESEARCH_MAX_STEPS = int(os.getenv("PARORA_RESEARCH_STEPS", "14"))
+RESEARCH_MAX_QUESTIONS = 5
+# Minutes of this machine the plan may spend before it comes back to ask.
+RESEARCH_BUDGET_MIN = float(os.getenv("PARORA_RESEARCH_BUDGET", "45") or 45)
+# What a step costs when nothing better is known (seconds), by tool.
+_STEP_SECONDS = {
+    "find_pockets": 60, "find_structural_neighbors": 90, "describe_fold": 60,
+    "score_conservation": 60, "predict_mutation_effect": 45, "compute_ddg": 180,
+    "predict_structure": 300, "dock_ligand": 240, "search_literature": 20,
+    "prepare_structure": 20, "setup_amber": 60, "setup_gromacs": 30,
+    "parameterize_ligand": 60, "render_image": 30, "run_simulation": 1800,
+    "analyze_trajectory": 60, "build_membrane": 900, "orient_membrane": 120,
+}
+_STEP_SECONDS_DEFAULT = 10
+
+# Steps whose only argument is a protein the drafter names in words. With a
+# structure open, the file's own accession is the right value — a name is what
+# made UniProt ask (see _research_accession).
+_UNIPROT_STEP_TOOLS = {"protein_function", "protein_structures", "find_protein"}
+# UniProt's accession format (uniprot.org/help/accession_numbers).
+_UNIPROT_ACC = re.compile(r"[OPQ][0-9][A-Z0-9]{3}[0-9]|[A-NR-Z][0-9](?:[A-Z][A-Z0-9]{2}[0-9]){1,2}",
+                          re.I)
+
+
+def _research_accession() -> str:
+    """
+    The UniProt accession of the open structure, from its DBREF records.
+
+    Only when the scene agrees on one: several structures, or several
+    accessions in the file, and a lookup by name is the honest step (the
+    specialist, or resolve_protein, asks).
+    """
+    entries = list(structures())
+    if len(entries) != 1:
+        return ""
+    accs = {a.split("-")[0] for r in chain_molecules(entries[0]) for a in r["uniprot"] if a}
+    return accs.pop() if len(accs) == 1 else ""
+
+
+# ── Is this a research goal? ─────────────────────────────────────────────────
+# Deliberately narrow (checked against evals/prompts.jsonl and
+# rag_examples.json): an explicit "research mode" / "research plan", or a
+# goal verb opening a request that asks for several things and spells out no
+# tool steps. A request that names a recipe stays a recipe, and a plain
+# multi-clause instruction ("load X, strip water, ...") stays an S6 plan.
+
+_RESEARCH_EXPLICIT = re.compile(
+    r"^\s*(?:please\s+)?(?:do\s+|run\s+|start\s+|make\s+)?(?:a\s+)?research\s+"
+    r"(?:mode|plan|project|study)\b", re.I)
+_RESEARCH_VERB = re.compile(
+    r"^\s*(?:please\s+|can you\s+|could you\s+|i(?:'d| would) like you to\s+)?"
+    r"(?:characteri[sz]e|investigate|work out|study|assess|evaluate|"
+    r"research)\b", re.I)
+# A goal asks about mechanism or consequence; it does not name the operations.
+_RESEARCH_GOALY = re.compile(
+    r"\b(how|why|which|whether|what)\b|\bmechanism\b|\bresistance\b|\bdrugg|"
+    r"\bbinds?\b|\bbinding\b|\bselectivit|\bfunction\b|\bstabilit|\btolerat", re.I)
+
+
+def _research_wanted(prompt: str) -> bool:
+    """True when the message is a goal for the research mode, not a request."""
+    if not RESEARCH_ON or not prompt.strip() or prompt.startswith("[job finished]"):
+        return False
+    if state.get("clarify") or state.get("plan_paused"):
+        return False
+    if _RESEARCH_EXPLICIT.search(prompt):
+        return True
+    if rcp.match(prompt) or rcp.is_save_request(prompt):
+        return False
+    if not _RESEARCH_VERB.search(prompt):
+        return False
+    # A goal, not a worded step list: at least two things asked and no
+    # explicit operation sequence ("... then colour it blue").
+    if not _RESEARCH_GOALY.search(prompt):
+        return False
+    clauses = [c for c in _PLAN_SPLIT.split(prompt.lower()) if c.strip()]
+    worded_steps = sum(1 for c in clauses if _PLAN_VERB.search(c))
+    return len(prompt.split()) >= 8 and worded_steps <= 1
+
+
+# ── Drafting the plan ────────────────────────────────────────────────────────
+
+_RESEARCH_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "title": {"type": "string"},
+        "questions": {"type": "array", "items": {"type": "string"}},
+        "phases": {"type": "array", "items": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "steps": {"type": "array", "items": {
+                    "type": "object",
+                    "properties": {"goal": {"type": "string"}, "tool": {"type": "string"},
+                                   "question": {"type": "integer"},
+                                   "optional": {"type": "boolean"},
+                                   "depends_on": {"type": "array",
+                                                  "items": {"type": "integer"}}},
+                    "required": ["goal", "tool"]}},
+            },
+            "required": ["name", "steps"]}},
+    },
+    "required": ["questions", "phases"],
+}
+
+
+def _research_rows() -> list:
+    """(backend label, the tools it powers, is it here) for this machine."""
+    return [
+        ("fpocket", {"find_pockets"}, bool(pkt.fpocket_available())),
+        ("Foldseek", {"find_structural_neighbors", "describe_fold"},
+         bool(fsk.find_foldseek())),
+        ("ESM-2", {"predict_mutation_effect"}, bool(esm.esm_available())),
+        ("MMseqs2 + Swiss-Prot", {"score_conservation"}, bool(cons.available())),
+        ("AutoDock Vina", {"dock_ligand"}, bool(dk.available())),
+        ("ESMFold", {"predict_structure"}, bool(ef.available())),
+        ("FoldX/Rosetta ΔΔG", {"compute_ddg"}, bool(ddg.available())),
+        ("AmberTools", {"prepare_structure", "setup_amber", "setup_qm", "setup_oniom",
+                        "parameterize_ligand", "build_membrane"}, bool(sim.available())),
+        ("OpenMM", {"run_simulation", "analyze_trajectory"}, not md_run.available()),
+        ("PyMOL", {"render_image"}, bool(PYMOL_AVAILABLE)),
+        ("Europe PMC", {"search_literature"}, True),
+    ]
+
+
+def _research_backends() -> str:
+    """Which optional backends this machine has, for the drafter."""
+    rows = [(f"{label} ({', '.join(sorted(tools))})", ok) for label, tools, ok in _research_rows()]
+    have = [n for n, ok in rows if ok]
+    missing = [n for n, ok in rows if not ok]
+    return ("Available here: " + (", ".join(have) or "none")
+            + ".\nNOT installed here — never plan a step that needs one: "
+            + (", ".join(missing) or "none") + ".")
+
+
+def _research_unavailable() -> set:
+    """
+    Tools no backend here can run. The drafter is told not to plan them and
+    still does — it planned find_pockets and dock_ligand on a machine with
+    neither, and the two failures took the whole erlotinib plan down with
+    them. Dropped in code instead (_research_drop).
+    """
+    return {t for _, tools, ok in _research_rows() if not ok for t in tools}
+
+
+def _research_drop(phases: list, drop) -> list:
+    """
+    Take the given steps out of the plan and renumber what is left.
+
+    A dropped step must leave no trace: a dependent that still named it was
+    reported as "needs step 3, which skipped" and never ran, so one missing
+    backend silenced every later phase. Returns the new flat step list.
+    """
+    gone = {s["n"] for ph in phases for s in ph["steps"] if drop(s)}
+    if not gone:
+        return [s for ph in phases for s in ph["steps"]]
+    for ph in phases:
+        ph["steps"] = [s for s in ph["steps"] if s["n"] not in gone]
+    phases[:] = [ph for ph in phases if ph["steps"]]
+    flat = [s for ph in phases for s in ph["steps"]]
+    renum = {s["n"]: i for i, s in enumerate(flat, 1)}
+    for s in flat:
+        s["deps"] = sorted({renum[d] for d in s["deps"] if d in renum})
+    for s in flat:
+        s["n"] = renum[s["n"]]
+    return flat
+
+
+def _research_draft(goal: str, note: str = "") -> dict | None:
+    """
+    One JSON call: the goal as questions and phases of steps. The files it
+    will produce are named by code (_research_outputs), never by the model —
+    asked for `outputs`, qwen2.5:14b invented 1CRN_description.txt and
+    1CRN_fold.txt, which no tool here writes.
+    Returns the plan record, or None when the call failed or found no steps.
+    """
+    system = (
+        "You plan a protein-structure investigation before any tool runs. The user gives a "
+        "GOAL, not steps. Return JSON {\"title\", \"questions\": [...], \"phases\": "
+        "[{\"name\", \"steps\": [{\"goal\", \"tool\", \"question\", \"depends_on\", "
+        "\"optional\"}]}]}. Rules: "
+        f"at most {RESEARCH_MAX_QUESTIONS} questions, each one specific thing the goal needs "
+        "answered, in the user's own words and numbers — invent no residue, chain, ligand or "
+        "PDB id the goal and the Scene do not contain; "
+        f"at most {RESEARCH_MAX_STEPS} steps in total, each the one tool from the list that "
+        "answers part of a question, with `question` the 1-based index of the question it "
+        "serves; group steps into phases that each end somewhere the user would want to see "
+        "the result (load and survey, then analysis, then the expensive work); "
+        "`depends_on` lists only the step numbers (1-based over the WHOLE plan, counting "
+        "across phases) whose output this step uses; mark a step `optional` when the goal "
+        "would still be answered without it; a step that needs a value the user has not "
+        "given (a ligand charge) is still listed — its tool asks; "
+        "each `goal` is the ACTION that step performs, in the user's words, never a restatement "
+        "of the question (\"detect the interactions that hold the fold together\", not \"how is "
+        "the fold held together?\"), and no two steps share a goal; "
+        "Plan only what the tools below can actually do here; never plan an experiment, a "
+        "literature claim as fact, or a step whose backend is missing. A structure already "
+        "in the Scene needs NO load step; when a load is needed, give the PDB id to "
+        "`fetch_structure`, never a protein name to `load_protein`.")
+    user = (f"{_state_block()}\n\nTools:\n{_tool_catalog()}\n\nBackends:\n"
+            f"{_research_backends()}\n\nGoal: {goal}"
+            + (f"\n\nThe user asked to change the previous draft: {note}" if note else ""))
+    try:
+        response = ollama_client.chat(
+            model=MODEL,
+            messages=[{"role": "system", "content": system},
+                      {"role": "user", "content": user}],
+            format=_RESEARCH_SCHEMA,
+            options={**OLLAMA_OPTIONS, "temperature": 0},
+            keep_alive=KEEP_ALIVE,
+            think=THINK,
+        )
+        raw = json.loads(response.get("message", {}).get("content", "") or "{}")
+    except Exception as e:                                  # noqa: BLE001
+        _log(f"⚠️ Research planning failed ({e}) — handling as a normal request",
+             logging.WARNING)
+        return None
+    questions = [str(q).strip()[:200] for q in (raw.get("questions") or []) if str(q).strip()]
+    questions = questions[:RESEARCH_MAX_QUESTIONS]
+    # Same guard as the S6 planner: a number the drafter invented must not
+    # ride into the request as if the user had given it (number gate).
+    known = set(re.findall(r"\d+", f"{goal}\n{_state_block()}"))
+    scrub = lambda s: re.sub(r"\d+", lambda m: m.group() if m.group() in known else "?", s)
+    questions = [scrub(q) for q in questions]
+    phases, n = [], 0
+    for ph in (raw.get("phases") or []):
+        if not isinstance(ph, dict):
+            continue
+        steps = []
+        for s in (ph.get("steps") or []):
+            if n >= RESEARCH_MAX_STEPS:
+                break
+            if not isinstance(s, dict) or not str(s.get("goal", "")).strip():
+                continue
+            tool = _fix_step_tool(str(s["goal"]), str(s.get("tool") or "").strip(), goal)
+            n += 1
+            q = s.get("question")
+            steps.append({
+                "n": n,
+                "goal": scrub(str(s["goal"]).strip())[:160],
+                "tool": tool if tool in TOOL_DISPATCH else "",
+                "deps": sorted({int(d) for d in (s.get("depends_on") or [])
+                                if isinstance(d, (int, float)) and 0 < int(d) < n}),
+                "question": int(q) if isinstance(q, (int, float))
+                            and 1 <= int(q) <= len(questions) else 0,
+                "optional": bool(s.get("optional")),
+                "status": "pending",
+                "note": "",
+            })
+        if steps:
+            phases.append({"name": str(ph.get("name") or f"Phase {len(phases) + 1}")[:80],
+                           "steps": steps})
+    if not phases or n < 2:
+        return None
+    # A step no backend here can run, and asking the user as a planned step
+    # (the drafter wrote `ask_user` as step 6 and its dependents waited on an
+    # answer nobody was asked for): out of the plan, not failed inside it.
+    missing = _research_unavailable()
+    flat = _research_drop(phases, lambda s: s["tool"] in missing or s["tool"] == "ask_user")
+    if not phases:
+        return None
+    # A load step for a structure that is already open is waste, and the
+    # drafter writes it as the protein's NAME: load_protein('crambin') asked
+    # "which UniProt protein?" and paused the whole run on a file already
+    # loaded. Kept as a worded step (its dependents stay valid), not dropped.
+    loaded = {str(x.get("pdb_id") or "").upper() for x in structures()} - {""}
+    loaders = {"fetch_structure", "add_structure", "replace_scene", "load_protein", "load_local"}
+    for s in flat:
+        if loaded and s["tool"] in loaders:
+            ids = {t.upper() for t in _recipe_pdb_ids(s["goal"])}
+            if not ids or ids <= loaded:
+                s["tool"], s["note"] = "", "already loaded"
+    # Same trap one step later: a UniProt lookup written as the protein's name.
+    # protein_function('crambin') found no exact human match and asked, with
+    # the file's own DBREF accession sitting in the Scene. Pinned here, and
+    # forced over the model's argument (`args_force`, read in loop.py).
+    acc = _research_accession()
+    if acc:
+        for s in flat:
+            if s["tool"] in _UNIPROT_STEP_TOOLS:
+                s["recipe"], s["args"], s["args_force"] = "research", {"name": acc}, True
+    # Nothing loaded and the goal names a PDB id: that id is the subject, so a
+    # load step fetches it by id, and a UniProt lookup on it is no step at all
+    # — find_protein('4HHB') asked which hemoglobin chain was meant and the
+    # run stopped on its first step.
+    goal_ids = [t.upper() for t in _recipe_pdb_ids(goal)]
+    if goal_ids and not loaded:
+        seen_load = False
+        for s in flat:
+            if s["tool"] in loaders:
+                s["tool"] = "" if seen_load else "fetch_structure"
+                s["note"] = "loaded by an earlier step" if seen_load else s["note"]
+                if not seen_load:
+                    s["recipe"] = "research"
+                    s["args"], s["args_force"] = {"pdb_id": goal_ids[0]}, True
+                seen_load = True
+        flat = _research_drop(
+            phases, lambda s: s["tool"] in _UNIPROT_STEP_TOOLS and not acc
+            and set(t.upper() for t in _recipe_pdb_ids(s["goal"])) & set(goal_ids))
+        if not phases:
+            return None
+    # A view step answers nothing: tagged → Q3, a `highlight` was offered as
+    # the evidence for "what is the overall fold". Untagged here, so the
+    # question it claimed to serve is dropped below unless a real step serves
+    # it too.
+    for s in flat:
+        if s["tool"] in _VIEW_STEP_TOOLS:
+            s["question"] = 0
+    # A question no step serves can only be reported as "no finding" — the
+    # drafter asked "how many PDB structures are there for 1CRN?" and planned
+    # nothing for it. Dropped here, with the step tags remapped.
+    served = {s["question"] for s in flat if s["question"]}
+    if served and len(served) < len(questions):
+        keep = [i for i in range(1, len(questions) + 1) if i in served]
+        remap = {old: new for new, old in enumerate(keep, 1)}
+        questions = [questions[i - 1] for i in keep]
+        for s in flat:
+            s["question"] = remap.get(s["question"], 0)
+    # Whole-structure analyses read the file, not each other (S6/S12), and
+    # view steps never depend on view steps. Nor does anything depend ON a
+    # view step: find_interactions was made to wait for a `highlight`, which
+    # never ran, and the whole interaction phase was reported as skipped —
+    # a drawing is not evidence any later step needs.
+    by_n = {s["n"]: s for s in flat}
+    for s in flat:
+        s["deps"] = [d for d in s["deps"] if by_n.get(d, {}).get("tool") not in _VIEW_STEP_TOOLS]
+        if s["tool"] in WHOLE_STRUCTURE_TOOLS:
+            s["deps"] = [d for d in s["deps"]
+                         if by_n.get(d, {}).get("tool") not in WHOLE_STRUCTURE_TOOLS]
+    return {
+        "goal": goal, "title": str(raw.get("title") or "").strip()[:120] or goal[:120],
+        "questions": questions, "phases": phases,
+        "outputs": _research_outputs(flat),
+        "budget_s": round(RESEARCH_BUDGET_MIN * 60),
+        "estimate_s": sum(_step_seconds(s) for s in flat),
+        "spent_s": 0.0, "phase": 0, "findings": [], "replies": [],
+        "started": None, "request_no": state.get("request_no", 0),
+    }
+
+
+def _research_outputs(steps: list) -> list:
+    """What the plan writes, from its write steps (_WRITE_WHAT), not the model."""
+    return list(dict.fromkeys(
+        _WRITE_WHAT.get(s["tool"], s["tool"].replace("_", " "))
+        for s in steps if s["tool"] in WRITE_TOOLS))
+
+
+def _step_seconds(step: dict) -> int:
+    """What a step is expected to cost, in seconds (the MD job: measured)."""
+    tool = step.get("tool") or ""
+    if tool == "run_simulation":
+        build = state.get("amber_build") or {}
+        atoms = int(build.get("atoms") or 30000)
+        return int(md_run.estimate(atoms, "md", md_run.DEFAULT_PS, not build).get(
+            "seconds", _STEP_SECONDS["run_simulation"]))
+    return _STEP_SECONDS.get(tool, _STEP_SECONDS_DEFAULT)
+
+
+# ── The approval card ────────────────────────────────────────────────────────
+
+def _research_card(rec: dict) -> str:
+    """The draft plan as the one approval the user gives."""
+    lines = [f"**Research plan — {rec['title']}**", "", "Questions it answers:"]
+    lines += [f"{i}. {q}" for i, q in enumerate(rec["questions"], 1)] or ["(none stated)"]
+    for ph in rec["phases"]:
+        lines += ["", f"_{ph['name']}_"]
+        for s in ph["steps"]:
+            mark = f"`{s['tool']}`" if s["tool"] else "in words"
+            q = f" → Q{s['question']}" if s["question"] else ""
+            opt = " (optional)" if s["optional"] else ""
+            lines.append(f"  {s['n']}. {s['goal']} ({mark}){q}{opt}")
+    if rec["outputs"]:
+        lines += ["", "Produces: " + ", ".join(rec["outputs"])]
+    lines += ["", f"Estimated {md_run.human_time(rec['estimate_s'])} of compute on this "
+                  f"machine; it comes back to ask if it passes "
+                  f"{md_run.human_time(rec['budget_s'])}, at a question, or if a phase fails."]
+    return "\n".join(lines)
+
+
+_RESEARCH_YES = re.compile(r"^\s*(yes|y|ok(ay)?|sure|go|go ahead|run it|do it|proceed|"
+                           r"approved?|looks good|run the plan|start)\b", re.I)
+_RESEARCH_NO = re.compile(r"^\s*(no|n|nope|cancel|stop|abort|never mind|don'?t)\b", re.I)
+
+
+def _research_question(rec: dict, text: str, options: list) -> str:
+    """Park the record and ask; the next message is read by _research_command."""
+    state.research_pending = rec
+    ask_clarification(text, options, request=rec["goal"])
+    return clarification_text()
+
+
+def _research_command(user_prompt: str, status=None):
+    """
+    run_agent's S20 hook: the reply when this message is a research goal, the
+    answer to a research plan's approval, or the answer to a paused run; None
+    when the message is an ordinary request (every other request is untouched).
+    """
+    if not RESEARCH_ON:
+        return None
+    pending = state.get("research_pending")
+    if pending is not None:
+        return _research_answer(pending, user_prompt, status)
+    if not _research_wanted(user_prompt):
+        return None
+    _log(f"🔬 Research goal: {user_prompt}")
+    _progress(status, "Drafting a research plan…")
+    state.agent_trace, state.agent_plan, state.agent_critic = [], None, []
+    state.request_no = state.get("request_no", 0) + 1
+    state.current_request = user_prompt
+    rec = _research_draft(user_prompt)
+    if rec is None:
+        return None                     # fall through to the normal agent
+    _log("🔬 Draft plan:\n" + _research_card(rec))
+    return _research_question(rec, _research_card(rec) + "\n\nRun this plan?",
+                              [{"label": "Run it", "meaning": "run the research plan"},
+                               {"label": "Cancel", "meaning": "do not run it"}])
+
+
+def _research_answer(rec: dict, user_prompt: str, status=None):
+    """The user's answer to a draft plan, or to a paused run."""
+    said = user_prompt.strip()
+    if _RESEARCH_NO.match(said):
+        state.pop("research_pending", None)
+        state.pop("clarify", None)
+        if rec.get("started"):
+            # "Stop here" after a pause: report what the phases did produce,
+            # rather than dropping work the user already paid for.
+            _log("🔬 Research stopped by the user — reporting what is done")
+            for ph in rec["phases"]:
+                for s in ph["steps"]:
+                    if s["status"] == "pending":
+                        s["status"], s["note"] = "skipped", "stopped by the user"
+            return _research_report(rec, status)
+        _log("🔬 Research plan declined")
+        return ("Dropped the research plan. Nothing was run — ask me anything else, or "
+                "give the goal again with changes.")
+    if _RESEARCH_YES.match(said) or (state.get("clarify") and resolve_clarification(
+            state["clarify"], said) == (state["clarify"]["options"] or [None])[0]):
+        state.pop("research_pending", None)
+        state.pop("clarify", None)
+        return _research_run(rec, status)
+    # Anything else is a revision of the draft (not a paused run), as long as
+    # it reads as one: re-draft once with what they said.
+    if not rec.get("started"):
+        state.pop("clarify", None)
+        _progress(status, "Revising the research plan…")
+        fresh = _research_draft(rec["goal"], note=said)
+        if fresh is None:
+            state.pop("research_pending", None)
+            return None
+        _log("🔬 Revised plan:\n" + _research_card(fresh))
+        return _research_question(fresh, _research_card(fresh) + "\n\nRun this plan?",
+                                  [{"label": "Run it", "meaning": "run the research plan"},
+                                   {"label": "Cancel", "meaning": "do not run it"}])
+    state.pop("research_pending", None)
+    state.pop("clarify", None)
+    return None                          # a paused run, answered with a new request
+
+
+# ── Running the plan ─────────────────────────────────────────────────────────
+
+def _research_resume(status=None):
+    """
+    run_agent's second S20 hook: a research run that paused because a tool
+    asked the user hands that question to the normal loop (the answer resumes
+    the phase's plan through S6's plan_paused). Once that request is done and
+    nothing is pending, the remaining phases go on from here.
+    """
+    rec = state.get("research")
+    if not RESEARCH_ON or not rec or not rec.get("paused") or rec.get("done"):
+        return None
+    if state.get("clarify") or state.get("plan_paused") or state.get("research_pending"):
+        return None                       # still waiting on the user
+    rec["paused"] = False
+    _log("🔬 Resuming the research plan after the answer")
+    return _research_run(rec, status)
+
+
+def _research_phase_plan(rec: dict, ph: dict) -> dict:
+    """One phase as an S6 plan: its steps, with the done ones of earlier phases."""
+    # "request" is the phase's task, the text a tool's question records as its
+    # request: the loop resumes a paused plan only when the two match. With
+    # the bare goal here they never did — the answer ran outside the plan, the
+    # step stayed pending and the phase re-ran (and re-asked) on resume.
+    return {"request": state.get("current_request") or rec["goal"],
+            "steps": ph["steps"], "research": rec["title"]}
+
+
+def _research_run(rec: dict, status=None) -> str:
+    """
+    Work through the approved plan, phase by phase, on the existing machinery
+    (S18 specialists when a phase spans roles, else the single agent), and
+    deliver the report. Pauses — with everything found so far — at a question,
+    a failed phase or the budget.
+    """
+    if not rec.get("started"):
+        state["research_declined"] = []          # a fresh plan, fresh refusals
+        # Not setdefault: the record is created with "started": None, which
+        # setdefault leaves alone — every resume then looked like a first run.
+        rec["started"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+    rec.pop("paused", None)
+    state.research = rec
+    base = _scene_snapshot()
+    files_before = list(state.get("request_files") or [])
+    t_all = time.monotonic()
+    while rec["phase"] < len(rec["phases"]):
+        ph = rec["phases"][rec["phase"]]
+        todo = [s for s in ph["steps"] if s["status"] == "pending" and s["tool"]]
+        # A write the user said no to stays said-no: re-entering the phase
+        # asked the same MD job card again, with no way to refuse it.
+        refused = set(state.get("research_declined") or ())
+        for s in todo:
+            if s["tool"] in refused:
+                s["status"], s["note"] = "skipped", "the user declined it"
+        todo = [s for s in todo if s["status"] == "pending"]
+        # A step whose dependency failed anywhere earlier is skipped, as
+        # _advance_plan skips it inside one run.
+        done_or_bad = {s["n"]: s["status"] for p in rec["phases"] for s in p["steps"]}
+        for s in todo:
+            bad = [d for d in s["deps"] if done_or_bad.get(d) in ("failed", "skipped")]
+            if bad:
+                s["status"], s["note"] = "skipped", f"needs step {bad[0]}, which did not run"
+        todo = [s for s in todo if s["status"] == "pending"]
+        if not todo:
+            # Finished by the request that answered a pause (its facts carry
+            # that request's number, still current here): keep its findings.
+            _research_keep_findings(rec, ph)
+            rec["phase"] += 1
+            continue
+        spent = rec["spent_s"] + (time.monotonic() - t_all)
+        if rec["phase"] and spent > rec["budget_s"]:
+            rec["spent_s"] = spent
+            _log(f"🔬 Budget passed after {md_run.human_time(spent)} — asking")
+            return _research_question(
+                rec,
+                f"{_research_progress(rec)}\n\nThis has used "
+                f"{md_run.human_time(spent)}, past the "
+                f"{md_run.human_time(rec['budget_s'])} budget, with "
+                f"{len(rec['phases']) - rec['phase']} phase(s) left. Keep going?",
+                [{"label": "Keep going", "meaning": "continue the research plan"},
+                 {"label": "Stop here", "meaning": "stop and report what is done"}])
+        _progress(status, f"Phase {rec['phase'] + 1} of {len(rec['phases'])}: {ph['name']}…")
+        _log(f"🔬 Phase {rec['phase'] + 1}/{len(rec['phases'])}: {ph['name']}")
+        reply = _research_phase(rec, ph, todo, status)
+        rec["replies"].append({"phase": ph["name"], "reply": reply,
+                               "request": state.get("request_no", 0)})
+        _research_keep_findings(rec, ph)
+        if state.get("clarify"):
+            # A tool asked the user: the research run resumes with the answer,
+            # which the normal loop handles (plan_paused), so hand the question
+            # over and keep the record for the next message.
+            rec["spent_s"] += time.monotonic() - t_all
+            rec["paused"] = True
+            state.research = rec
+            _log("🔬 Paused — a tool asked the user")
+            return f"{clarification_text()}\n\n{_research_progress(rec)}"
+        if all(s["status"] == "failed" for s in todo):
+            rec["spent_s"] += time.monotonic() - t_all
+            _log(f"🔬 Phase {ph['name']} failed entirely — asking", logging.WARNING)
+            return _research_question(
+                rec,
+                f"{_research_progress(rec)}\n\nEvery step of “{ph['name']}” failed. "
+                "Go on with the rest of the plan?",
+                [{"label": "Go on", "meaning": "continue the research plan"},
+                 {"label": "Stop here", "meaning": "stop and report what is done"}])
+        rec["phase"] += 1
+    rec["spent_s"] += time.monotonic() - t_all
+    state.research = rec
+    files = [f for f in dict.fromkeys(state.get("request_files") or [])
+             if f not in files_before]
+    if files or _scene_fingerprint(_scene_snapshot()) != _scene_fingerprint(base):
+        _push_undo(rec["goal"], base, files)
+    return _research_report(rec, status)
+
+
+def _research_phase(rec: dict, ph: dict, todo: list, status) -> str:
+    """One phase through the ordinary loop; its own request number and provenance."""
+    state.agent_trace, state.agent_critic = [], []
+    state.request_no = state.get("request_no", 0) + 1
+    task = (f"{rec['goal']} — research phase “{ph['name']}”: "
+            + "; ".join(s["goal"] for s in todo))
+    state.current_request = task
+    plan = _research_phase_plan(rec, {"steps": todo})
+    state.agent_plan = plan
+    team = _specialist_segments(plan)
+    ctx = dict(pending=None, clarified=False, clarify_note="", write_hold=None)
+    # The user approved the plan: its write steps are confirmed, as asking for
+    # a recipe confirms its writes (S15). Jobs and overwrites still ask.
+    holds_ok = {s["tool"] for s in todo if s["tool"] in WRITE_TOOLS
+                and s["tool"] not in JOB_TOOLS and s["tool"] != "save_structure"}
+    state.research_confirmed = sorted(holds_ok)
+    try:
+        if team:
+            reply = _coordinate(task, status, plan, team, **ctx)
+        else:
+            reply = _agent_turns(task, status, plan, None, False, "", None)
+    finally:
+        state.pop("research_confirmed", None)
+    _keep_workflow(task)
+    if _projects_on():
+        try:
+            if save_project(reply):
+                _append_provenance(task, reply)
+        except Exception as e:                              # noqa: BLE001
+            log.warning("Research phase not saved: %s", e)
+    return reply
+
+
+def _research_keep_findings(rec: dict, ph: dict) -> None:
+    """
+    Each step's answer, from the facts it left (S5) — the evidence under a
+    finding is the call and its own numbers, never the model's paraphrase.
+    """
+    now = state.get("request_no", 0)
+    facts = [f for f in state.get("facts") or [] if f.get("request") == now]
+    for s in ph["steps"]:
+        if s["status"] not in ("done", "failed", "skipped"):
+            continue
+        if any(f["step"] == s["n"] for f in rec["findings"]):
+            continue
+        mine = [f for f in facts if f["tool"] == s["tool"]]
+        # Every call of the step, not the last: 2LZM's ΔΔG step ran L99A,
+        # L133A and F153A and the report quoted F153A alone.
+        gists = list(dict.fromkeys(_fact_gist(f) for f in mine))
+        rec["findings"].append({
+            "step": s["n"], "phase": ph["name"], "question": s["question"],
+            "goal": s["goal"], "tool": s["tool"], "status": s["status"],
+            "note": s["note"],
+            "fact": ", ".join(f["id"] for f in mine),
+            "evidence": " | ".join(gists) if mine else s["note"],
+            "files": list(dict.fromkeys(p for f in mine for p in f["files"])),
+            # Which caveats this result really earns: describe_fold on a
+            # classified chain returned no AlphaFold hit, so the report must
+            # not carry the AlphaFold limit (seen on 1CRN).
+            "afdb": bool(mine and mine[-1]["data"].get("afdb_neighbours")),
+        })
+
+
+def _research_progress(rec: dict) -> str:
+    """What the plan has done so far, for a pause or a stop."""
+    lines = ["**So far:**"]
+    for i, ph in enumerate(rec["phases"]):
+        marks = " ".join(_PLAN_MARK[s["status"]] for s in ph["steps"])
+        where = "◀ here" if i == rec["phase"] else ""
+        lines.append(f"- {ph['name']}: {marks} {where}".rstrip())
+    for f in rec["findings"]:
+        if f["status"] == "done" and f["evidence"]:
+            lines.append(f"- {f['goal']}: {f['evidence'][:200]}")
+    return "\n".join(lines)
+
+
+# ── The report ───────────────────────────────────────────────────────────────
+
+# What the evidence of each tool cannot show — the S7 critic's own list, reused
+# so the report's "Limits" section says the same thing the critic enforces.
+def _research_limits(rec: dict) -> list:
+    tools = {f["tool"] for f in rec["findings"] if f["tool"] and f["status"] == "done"}
+    afdb = any(f.get("afdb") for f in rec["findings"])
+    out = []
+    for names, txt in _CRITIC_LIMITS:
+        if not names & tools:
+            continue
+        if names == {"find_structural_neighbors", "describe_fold"} and not afdb:
+            continue            # no AlphaFold DB hit was used — no such caveat
+        out.append(txt)
+    return out
+
+
+_FINDING_SCHEMA = {
+    "type": "object",
+    "properties": {"answers": {"type": "array", "items": {
+        "type": "object",
+        "properties": {"question": {"type": "integer"}, "answer": {"type": "string"}},
+        "required": ["question", "answer"]}}},
+    "required": ["answers"],
+}
+
+
+def _research_answers(rec: dict) -> list:
+    """One answer per question, written from the findings (one JSON call)."""
+    if not rec["questions"]:
+        return []
+    ev = []
+    for f in rec["findings"]:
+        ev.append(f"[step {f['step']} {f['tool'] or 'words'} — {f['status']}] "
+                  f"{f['goal']}: {f['evidence'][:1200]}")
+    system = (
+        "You write the findings of a protein-structure investigation. Return JSON "
+        "{\"answers\": [{\"question\", \"answer\"}]} with one entry per numbered QUESTION. "
+        "`answer`: two or three sentences answering it from the EVIDENCE only — every "
+        "number, residue, chain, file and name must appear in the evidence, and a count must "
+        "be copied with the words the evidence puts it in ('salt bridge: 3 atom contacts, 2 "
+        "residue pairs', never '1 salt bridge'); name what the "
+        "evidence is (the measurement or prediction) rather than the tool; if the evidence "
+        "does not answer the question, say plainly that it does not and what is missing. "
+        "Never state a prediction as a measurement and never add a claim no evidence line "
+        "supports.")
+    user = (f"GOAL: {rec['goal']}\n\nQUESTIONS:\n"
+            + "\n".join(f"{i}. {q}" for i, q in enumerate(rec["questions"], 1))
+            + "\n\nEVIDENCE:\n" + "\n".join(ev)[:12000]
+            + f"\n\nSCENE:\n{_state_block()[:2000]}")
+    try:
+        response = ollama_client.chat(
+            model=MODEL,
+            messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
+            format=_FINDING_SCHEMA,
+            options={**OLLAMA_OPTIONS, "temperature": 0},
+            keep_alive=KEEP_ALIVE, think=THINK)
+        raw = json.loads(response.get("message", {}).get("content", "") or "{}")
+    except Exception as e:                                  # noqa: BLE001
+        _log(f"⚠️ Research findings call failed ({e})", logging.WARNING)
+        return []
+    evidence_text = "\n".join(ev) + "\n" + _state_block()
+    out = []
+    for a in (raw.get("answers") or []):
+        if not isinstance(a, dict):
+            continue
+        i = a.get("question")
+        text = str(a.get("answer") or "").strip()
+        if not text or not isinstance(i, (int, float)) or not 1 <= int(i) <= len(rec["questions"]):
+            continue
+        bad = _unsupported_facts(text, evidence_text)
+        out.append({"question": int(i), "answer": text[:1200], "unsupported": bad})
+    return out
+
+
+def _research_report(rec: dict, status=None) -> str:
+    """
+    The delivered report: a finding per question with its evidence and the
+    limits of that evidence, the plan's outcome, and the project's own report
+    files (S17 export) when a project is open.
+    """
+    _progress(status, "Writing up the findings…")
+    answers = _research_answers(rec)
+    rec["answers"] = answers
+    lines = [f"**{rec['title']}**", ""]
+    by_q = {a["question"]: a for a in answers}
+    for i, q in enumerate(rec["questions"], 1):
+        lines += [f"**Q{i}. {q}**"]
+        a = by_q.get(i)
+        ev = [f for f in rec["findings"] if f["question"] == i]
+        # No evidence, no answer: asked a question its plan never served
+        # ("how many PDB structures are there for 1CRN?"), qwen2.5:14b
+        # answered it from nothing ("There is one").
+        if not any(f["status"] == "done" for f in ev):
+            a = None
+        lines.append(a["answer"] if a else
+                     "_No finding: no step of the plan produced evidence for this._")
+        for f in ev:
+            mark = {"done": "•", "failed": "✗", "skipped": "–"}.get(f["status"], "•")
+            lines.append(f"  {mark} {f['goal']} — {f['evidence'][:600] or f['status']}")
+        if a and a["unsupported"]:
+            lines.append("  _Not found in the evidence: " + ", ".join(a["unsupported"])
+                         + " — treat with caution._")
+        lines.append("")
+    loose = [f for f in rec["findings"] if not f["question"]]
+    if loose:
+        lines += ["**Other steps**"]
+        lines += [f"  {_PLAN_MARK[f['status']]} {f['goal']} — "
+                  f"{f['evidence'][:200] or f['status']}" for f in loose] + [""]
+    files = sorted({p for f in rec["findings"] for p in f["files"]})
+    if files:
+        lines += ["**Files written:** " + ", ".join(Path(p).name for p in files[:12]), ""]
+    limits = _research_limits(rec)
+    if limits:
+        lines += ["**Limits of this evidence**"] + [f"- {t}" for t in limits] + [""]
+    lines += ["**Plan**"]
+    for i, ph in enumerate(rec["phases"], 1):
+        lines.append(f"{i}. {ph['name']}")
+        lines += [f"   {_PLAN_MARK[s['status']]} {s['n']}. {s['goal']}"
+                  + (f" — {s['note']}" if s["note"] else "") for s in ph["steps"]]
+    lines += ["", f"_Used {md_run.human_time(round(rec['spent_s']))} of compute "
+                  f"(estimated {md_run.human_time(rec['estimate_s'])})._"]
+    # S17's own export carries every call with its arguments and output.
+    if _projects_on() and state.get("project"):
+        try:
+            res = export_project_report()
+            where = ", ".join(Path(res[k]).name for k in ("md", "html", "pdf") if res.get(k))
+            lines.append(f"_Full provenance: {Path(res['dir']).name}/{where} "
+                         f"({res['figures']} figure(s))._")
+        except Exception as e:                              # noqa: BLE001
+            log.warning("Research report export failed: %s", e)
+    rec["done"] = True
+    rec.pop("paused", None)
+    state.research = rec
+    state.pop("research_pending", None)
+    _log(f"🔬 Research done: {len(answers)}/{len(rec['questions'])} questions answered, "
+         f"{sum(1 for f in rec['findings'] if f['status'] == 'done')}/"
+         f"{len(rec['findings'])} steps")
+    return "\n".join(lines).strip()
+
+
+__all__ = [n for n in list(globals()) if not n.startswith("__")]

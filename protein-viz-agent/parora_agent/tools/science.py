@@ -487,7 +487,11 @@ def tool_dock_ligand(ligand: str, site: str = "", exhaustiveness: int = 0,
             "summary": (f"{name} docked into {label}: best Vina score "
                         f"{best['score']:.2f} kcal/mol"
                         + (f"; top-pose RMSD to {crystal_code} "
-                           f"{redock[0]['crystal_rmsd']:.2f} Å" if redock else ""))}
+                           f"{redock[0]['crystal_rmsd']:.2f} Å" if redock else "")
+                        # The pose's structure id belongs in the one line that
+                        # is carried forward: a later step asked for contacts
+                        # of 'ERL_POSE', a name it made up from the summary.
+                        + f"; top pose loaded as {label_id}")}
     return _ok("\n".join(lines), data, files=files,
                hints=[f"find_contacts {code}", f"highlight {code}"])
 

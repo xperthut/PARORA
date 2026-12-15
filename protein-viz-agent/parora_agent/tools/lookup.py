@@ -157,6 +157,17 @@ def resolve_protein(name: str, organism: str = "human"):
             f"'{name}' does not exactly match a UniProt protein"
             + (f" in {organism}" if organism else "") + ". Which one do you mean?", opts)
     prof, err = _cached_protein_profile(hits[0]["accession"], pacc.SCHEMA_VERSION)
+    # A retired accession split into several entries (1UBQ's DBREF P62988 →
+    # UBB, UBC, RPS27A, UBA52 fusions) is a choice for the user, not a failure.
+    split = re.search(r"accession (\S+) is no longer active \(\w+ into ([A-Z0-9, ]+)\)", err or "")
+    if split:
+        old, new = split.group(1), [a.strip() for a in split.group(2).split(",")]
+        opts = [{"label": a, "meaning": f"use UniProt {a} in place of the retired {old}; "
+                                        f"use the accession {a} as the protein name"}
+                for a in new[:5]]
+        return None, ask_clarification(
+            f"UniProt retired {old} and split it into {', '.join(new)}. Which entry should I use?",
+            opts)
     if err:
         return None, err
     state.protein_query = name
@@ -308,6 +319,8 @@ def tool_protein_function(name: str = "") -> ToolResult:
         if err:
             return _fail(err)
     lines = [f"{prof['protein_name']} ({prof['accession']})"]
+    if prof.get("replaced_accession"):
+        lines.append(f"(UniProt merged {prof['replaced_accession']} into {prof['accession']}.)")
     if prof["function"]:
         if prof.get("function_automatic"):
             lines.append("Function (AUTOMATIC annotation — written by UniProt's UniRule/ARBA "

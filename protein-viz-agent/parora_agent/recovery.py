@@ -157,8 +157,13 @@ def _ligand_by_name(word: str, entry):
     if len(w) < 3 or not re.fullmatch(r"[a-z][a-z0-9-]*", w):
         return None
     present = set(_atoms_of(entry)["resnames_present"])
+    # A prefix counts, when only one group's name starts that way: the model
+    # abbreviates ('gef' for gefitinib), and after a docking run it asked for
+    # interactions of 'ERL' — the code it had just made for erlotinib — in a
+    # file whose own erlotinib is AQ4.
     hits = {code for code, text in _het_names(entry).items()
-            if code in present and w in re.findall(r"[a-z0-9]+", text)}
+            if code in present and any(t == w or t.startswith(w)
+                                       for t in re.findall(r"[a-z0-9]+", text))}
     hits |= _LIGAND_WORDS.get(w, set()) & present
     return next(iter(hits)) if len(hits) == 1 else None
 

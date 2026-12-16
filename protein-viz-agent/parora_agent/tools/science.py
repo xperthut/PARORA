@@ -293,7 +293,8 @@ def _dock_site(entry: dict, site: str, ligand_code: str):
             if code:
                 here, _ = box_for_resname(code)
                 if here is not None and _in_box(here, center, size):
-                    return center, size, code, f"{label}, where {code} is bound in this file"
+                    return center, size, code, (f"{err.split(' (')[0]} (fpocket, holding the "
+                                                f"deposited {code})")
             return center, size, "", label
         if err:
             # "dock benzamidine into its own binding site" became site='pocket 1'

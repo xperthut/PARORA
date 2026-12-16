@@ -204,6 +204,77 @@ def _research_drop(phases: list, drop) -> list:
     return flat
 
 
+# Tools that need a position or a named mutation, and the tools that can name
+# one from the structure. Asked which core mutations destabilize 2LZM, the
+# drafter planned predict_mutation_effect first and as its own phase; with no
+# position in the goal the step ran as residue='core', failed, and took the
+# phase (and the run) down with it. Nothing here identifies "the core" on its
+# own — conservation grades, contacts and pockets are what name positions —
+# so such a step is moved after one of those and made to depend on it.
+_POSITION_TOOLS = {"predict_mutation_effect", "compute_ddg"}
+_POSITION_SOURCES = ("score_conservation", "find_contacts", "find_interactions",
+                     "nearby_residues", "find_pockets", "bfactor_summary",
+                     "list_residues", "describe_structure")
+
+
+def _research_order(phases: list) -> list:
+    """Move a position-needing step after the step that names its positions."""
+    flat = [s for ph in phases for s in ph["steps"]]
+    for s in list(flat):
+        # A PDB id is not a position: "… in the core of 2LZM" read as a goal
+        # that names its own residue and the step stayed where it was.
+        named = re.sub(r"\b\d[A-Za-z0-9]{3}\b", " ", s["goal"])
+        if s["tool"] not in _POSITION_TOOLS or re.search(r"\d", named) or s["deps"]:
+            continue
+        src = next((o for src_tool in _POSITION_SOURCES for o in flat
+                    if o["tool"] == src_tool), None)
+        if src is None or src is s:
+            continue
+        for ph in phases:
+            if s in ph["steps"]:
+                ph["steps"].remove(s)
+        for ph in phases:
+            if src in ph["steps"]:
+                ph["steps"].insert(ph["steps"].index(src) + 1, s)
+                break
+        s["_after"] = src
+    phases[:] = [ph for ph in phases if ph["steps"]]
+    flat = [s for ph in phases for s in ph["steps"]]
+    renum = {s["n"]: i for i, s in enumerate(flat, 1)}
+    for s in flat:
+        deps = {renum[d] for d in s["deps"] if d in renum}
+        after = s.pop("_after", None)
+        if after is not None:
+            deps.add(renum[after["n"]])
+        s["deps"] = sorted(deps)
+    for s in flat:
+        s["n"] = renum[s["n"]]
+    for s in flat:                       # a dependency can only point backwards
+        s["deps"] = [d for d in s["deps"] if d < s["n"]]
+    return flat
+
+
+# A literature topic out of a step's goal: what to search, not how the plan
+# reached it. "search literature about the function of 1UBQ based on its
+# structural neighbors" is three Europe PMC queries' worth of plan talk and
+# matched nothing in TITLE_ABS.
+_LIT_TAIL = re.compile(r"\b(?:based on|according to|using|from|via|with respect to|"
+                       r"to (?:confirm|verify|support))\b.*$", re.I)
+_LIT_HEAD = re.compile(r"^\s*(?:search(?:\s+the)?|look\s+up|find|review|check|query)?\s*"
+                       r"(?:the\s+)?(?:literature|papers?|publications?|references?|"
+                       r"europe\s*pmc)?\s*(?:search|for|about|on|regarding)?\s*", re.I)
+_LIT_NOISE = re.compile(r"\b(?:structural neighbou?rs?|the loaded structure|this structure|"
+                        r"\d[A-Za-z0-9]{3})\b", re.I)
+
+
+def _research_lit_topic(goal: str) -> str:
+    """What a literature step should actually search, from its goal."""
+    text = _LIT_NOISE.sub(" ", _LIT_HEAD.sub("", _LIT_TAIL.sub("", goal)))
+    text = re.sub(r"\b(?:of|for|in|about|on|and|the|its|their)\b\s*$", "", text.strip(), flags=re.I)
+    text = re.sub(r"^\s*(?:the|its|their|a|an)\b\s*", "", text.strip(), flags=re.I)
+    return " ".join(text.split())[:80]
+
+
 _Q_DISTANCE = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)\s*(?:Å|A\b|angstroms?|ångströms?)", re.I)
 _Q_NUMBER = re.compile(r"(?<![\w.])\d+(?:\.\d+)?(?![\w.])")
 
@@ -248,6 +319,16 @@ def _research_draft(goal: str, note: str = "") -> dict | None:
         "each `goal` is the ACTION that step performs, in the user's words, never a restatement "
         "of the question (\"detect the interactions that hold the fold together\", not \"how is "
         "the fold held together?\"), and no two steps share a goal; "
+        "a step whose tool needs a position or a named mutation (predict_mutation_effect, "
+        "compute_ddg) must come AFTER, and depend on, a step that names those positions "
+        "from the structure (score_conservation, find_contacts, find_pockets) unless the "
+        "goal itself names them — \"the core\" is not a position any tool here can read; "
+        "for how much a mutation changes fold stability use `compute_ddg` when it is "
+        "available below, and `predict_mutation_effect` only as a sequence proxy; "
+        "a question about drug resistance, selectivity or affinity is not answered by "
+        "geometry or by a stability score — plan `search_literature` (and "
+        "`score_conservation` where a position's tolerance matters) for it, or the run "
+        "reports it unanswered; "
         "Plan only what the tools below can actually do here; never plan an experiment, a "
         "literature claim as fact, or a step whose backend is missing. A structure already "
         "in the Scene needs NO load step; when a load is needed, give the PDB id to "
@@ -275,7 +356,10 @@ def _research_draft(goal: str, note: str = "") -> dict | None:
     # Same guard as the S6 planner: a number the drafter invented must not
     # ride into the request as if the user had given it (number gate).
     known = set(re.findall(r"\d+", f"{goal}\n{_state_block()}"))
-    scrub = lambda s: re.sub(r"\d+", lambda m: m.group() if m.group() in known else "?", s)
+    # "3D" is a word, not a number the drafter invented: the scrub wrote
+    # "Predict the ?D structure of the given sequence" onto the approval card.
+    scrub = lambda s: re.sub(r"(?<![A-Za-z])([123])(?=D\b)|\d+",
+                             lambda m: m.group() if m.group(1) or m.group() in known else "?", s)
     # A question is user-facing prose, not a tool argument: the bare "?" the
     # step scrub leaves read as a typo ("the residues within ? Å of erlotinib"),
     # so an invented number is worded away there instead.
@@ -393,6 +477,17 @@ def _research_draft(goal: str, note: str = "") -> dict | None:
         if s["tool"] in WHOLE_STRUCTURE_TOOLS:
             s["deps"] = [d for d in s["deps"]
                          if by_n.get(d, {}).get("tool") not in WHOLE_STRUCTURE_TOOLS]
+    # A step that needs a position goes after the step that names one.
+    flat = _research_order(phases)
+    # A literature step searches a topic, not the plan's reasoning: the
+    # drafter's goal "search literature about the function of 1UBQ based on
+    # its structural neighbors" went to Europe PMC verbatim and matched
+    # nothing. The topic is pinned from the goal's own subject instead.
+    for s in flat:
+        if s["tool"] == "search_literature":
+            topic = _research_lit_topic(s["goal"])
+            if topic:
+                s["recipe"], s["args"], s["args_force"] = "research", {"topic": topic}, True
     return {
         "goal": goal, "title": str(raw.get("title") or "").strip()[:120] or goal[:120],
         "questions": questions, "phases": phases,
@@ -652,6 +747,24 @@ def _research_run(rec: dict, status=None) -> str:
                 "Go on with the rest of the plan?",
                 [{"label": "Go on", "meaning": "continue the research plan"},
                  {"label": "Stop here", "meaning": "stop and report what is done"}])
+        # A step the model simply never called leaves the phase as "pending":
+        # no fact, no finding, so its question read "no finding" and the run
+        # was presented as complete with "☐ 4. List residues within ? Å of
+        # erlotinib" still open (goal 1, run 4). Re-enter the phase once for
+        # what is left — the nudges get another go at it — then mark it not
+        # run, as the S6 checklist does, so the report cannot read as finished.
+        left = [s for s in ph["steps"] if s["status"] == "pending" and s["tool"]]
+        if left and not ph.get("retried"):
+            ph["retried"] = True
+            _log(f"🔬 {len(left)} step(s) of “{ph['name']}” were never called — "
+                 "re-entering the phase once", logging.WARNING)
+            continue
+        for s in left:
+            s["status"], s["note"] = "skipped", "not run — the agent never called it"
+        if left:
+            _log(f"🔬 {len(left)} step(s) of “{ph['name']}” marked not run",
+                 logging.WARNING)
+            _research_keep_findings(rec, ph)
         rec["phase"] += 1
     rec["spent_s"] += time.monotonic() - t_all
     state.research = rec
@@ -677,7 +790,12 @@ def _research_phase(rec: dict, ph: dict, todo: list, status) -> str:
     # a recipe confirms its writes (S15). Jobs and overwrites still ask.
     holds_ok = {s["tool"] for s in todo if s["tool"] in WRITE_TOOLS
                 and s["tool"] not in JOB_TOOLS and s["tool"] != "save_structure"}
-    state.research_confirmed = sorted(holds_ok)
+    # A job or an overwrite the user said yes to while the run was paused: the
+    # answer belonged to the request that asked, which this resumed phase is
+    # not, so the card came back and the job never started (loop.py records it
+    # as research_allowed). Good for the step that asked, and no longer.
+    allowed = set(state.get("research_allowed") or ())
+    state.research_confirmed = sorted(holds_ok | allowed)
     try:
         if team:
             reply = _coordinate(task, status, plan, team, **ctx)
@@ -685,6 +803,9 @@ def _research_phase(rec: dict, ph: dict, todo: list, status) -> str:
             reply = _agent_turns(task, status, plan, None, False, "", None)
     finally:
         state.pop("research_confirmed", None)
+        ran_or_tried = {s["tool"] for s in todo if s["status"] != "pending"}
+        if allowed & ran_or_tried:
+            state["research_allowed"] = sorted(allowed - ran_or_tried)
     _keep_workflow(task)
     if _projects_on():
         try:
@@ -693,6 +814,32 @@ def _research_phase(rec: dict, ph: dict, todo: list, status) -> str:
         except Exception as e:                              # noqa: BLE001
             log.warning("Research phase not saved: %s", e)
     return reply
+
+
+# Where a tool's own result stops being evidence and starts being its method
+# or its viewer bookkeeping.
+_GIST_TAIL = re.compile(r"\n\s*(?:Criteria used|Drawn in the viewer|Method|"
+                        r"How to read this|Next)\b", re.I)
+RESEARCH_GIST_CHARS = 700
+
+
+def _research_gist(f: dict) -> str:
+    """
+    What a call found, for the report — more than a memory line.
+
+    _fact_gist keeps 3 lines and 220 characters, which is right for the Scene
+    block and wrong here: find_interactions' gist came out as "Interactions in
+    1M17 — AQ4 999 (chain A) hydrogen bond: 4" and the report answered "how
+    does erlotinib bind?" with a count, while the four bonds and their
+    distances (MET 769 N — AQ4 N2, 2.70 Å) sat two lines below the cut.
+    """
+    text = f["data"].get("summary") if isinstance(f["data"].get("summary"), str) else ""
+    text = text or f["summary"]
+    text = _GIST_TAIL.split(text, 1)[0]
+    text = " ".join(text.split())
+    if f["files"]:
+        text += " Files: " + ", ".join(Path(p).name for p in f["files"][:3])
+    return text if len(text) <= RESEARCH_GIST_CHARS else text[:RESEARCH_GIST_CHARS] + " …"
 
 
 def _research_keep_findings(rec: dict, ph: dict) -> None:
@@ -715,7 +862,7 @@ def _research_keep_findings(rec: dict, ph: dict) -> None:
         mine = [f for f in facts if f["tool"] == s["tool"]]
         # Every call of the step, not the last: 2LZM's ΔΔG step ran L99A,
         # L133A and F153A and the report quoted F153A alone.
-        gists = list(dict.fromkeys(_fact_gist(f) for f in mine))
+        gists = list(dict.fromkeys(_research_gist(f) for f in mine))
         rec["findings"].append({
             "step": s["n"], "phase": ph["name"], "question": s["question"],
             "goal": s["goal"], "tool": s["tool"], "status": s["status"],
@@ -760,6 +907,121 @@ def _research_limits(rec: dict) -> list:
     return out
 
 
+# Measured geometry beats a scoring function when both serve one question:
+# asked "how does erlotinib bind 1M17?", qwen2.5:14b answered with the Vina
+# score and left the hinge hydrogen bond the contacts step had measured
+# (Met769 N2→N, 2.70 Å) out of the report entirely. Ordered here — the first
+# evidence lines are what a 14b model writes from — and stated as a rule below.
+_GEOMETRY_EVIDENCE = {"find_contacts", "nearby_residues", "detect_contacts",
+                      "find_interactions", "detect_hydrogen_bonds",
+                      "detect_salt_bridges", "select_within", "measure_distance",
+                      "measure_angle", "measure_dihedral", "describe_structure",
+                      "summarize_chains"}
+_SCORE_EVIDENCE = {"dock_ligand", "predict_mutation_effect", "compute_ddg",
+                   "find_pockets"}
+
+
+def _evidence_rank(f: dict) -> tuple:
+    tool = f["tool"]
+    return (0 if tool in _GEOMETRY_EVIDENCE else 2 if tool in _SCORE_EVIDENCE else 1,
+            f["step"])
+
+
+# What a question asks that no evidence on this machine can answer, unless one
+# of the named tools actually ran. "Which mutations could cause resistance"
+# was answered from the residues that merely contact the ligand, with no
+# resistance rationale and T790M — the real answer — nowhere: a ΔΔG is fold
+# stability and a contact list is geometry. Said in code, because the findings
+# call is the one reply that never passes the S7 critic.
+_RESEARCH_CANNOT = [
+    (re.compile(r"\bresistan(?:ce|t)\b|\bescape mutation", re.I),
+     # Literature only. Conservation was in this set and let the line go
+     # unsaid on the 1M17 run: a conservation grade is how tolerant a
+     # position is of any change, which is not a resistance mutation either.
+     {"search_literature"},
+     "nothing in this evidence identifies a drug-resistance mutation: a ΔΔG and an "
+     "ESM-2 score are fold stability, and a contact list is geometry. Known resistance "
+     "positions come from the literature or from clinical data, neither of which was "
+     "searched here"),
+    (re.compile(r"\baffinit|\bpotenc|\bIC50\b|\bKd\b|\bbinding (?:free )?energ", re.I),
+     set(),
+     "no step here measures affinity or binding free energy — a docking score is an "
+     "empirical estimate, not a measurement"),
+    (re.compile(r"\bselectivit|\boff-?target", re.I),
+     {"search_literature", "find_structural_neighbors"},
+     "selectivity is a comparison with the other proteins a molecule could bind, and no "
+     "step compared this protein with any of them"),
+]
+
+
+# Which questions a kind of evidence bears on, by the question's own words.
+# The drafter tags each step with ONE question and tags them wrongly: on the
+# 1M17 run the contact step went to "which residues are critical" and not to
+# "how does erlotinib bind" (answered from the Vina score alone), and the
+# conservation step went to the resistance question while "how conserved are
+# the binding residues?" was reported as unscored with the grades in hand.
+# A step's evidence is offered to another question only when that question
+# literally asks for that kind of evidence — which is not the borrowing bug
+# this replaced (a ΔΔG answering a question that never mentions stability).
+_RESEARCH_TOPIC = [
+    (_GEOMETRY_EVIDENCE,
+     re.compile(r"\bbinds?\b|\bbinding\b|\bcontact|\binteract|\bgeometr|\bdistanc|"
+                r"\bresidues?\b|\bpose\b|\bh-?bond|\bhydrogen bond", re.I)),
+    ({"score_conservation"}, re.compile(r"\bconserv|\bvariab|\btolerat", re.I)),
+    ({"compute_ddg"}, re.compile(r"ΔΔG|\bddg\b|\bstabilit|\bdestabili", re.I)),
+    ({"predict_mutation_effect"}, re.compile(r"\bmutation|\bsubstitut|\btolerat", re.I)),
+    ({"dock_ligand"}, re.compile(r"\bdock|\bpose\b|\bbinds?\b|\bbinding\b", re.I)),
+    ({"find_pockets"}, re.compile(r"\bpocket|\bbinding site|\bdrugg", re.I)),
+    # "How confident is the model in the predicted fold?" was reported as "no
+    # finding" with the mean pLDDT and pTM in the prediction step's own result,
+    # tagged to the fold question beside it.
+    ({"predict_structure"},
+     re.compile(r"\bconfiden|\bplddt\b|\bptm\b|\breliab|\bpredict|\bmodel qualit", re.I)),
+    ({"describe_fold", "find_structural_neighbors"},
+     re.compile(r"\bfold\b|\btopolog|\bresembl|\bsimilar|\bneighbou?r|\bclassif", re.I)),
+    ({"search_literature"}, re.compile(r"\breported|\bknown\b|\bliteratur|\bresistan", re.I)),
+]
+
+
+def _serves(tool: str, question: str) -> bool:
+    """Does this kind of evidence bear on what the question asks, in its words?"""
+    return any(tool in tools and pattern.search(question)
+               for tools, pattern in _RESEARCH_TOPIC)
+
+
+def _question_findings(rec: dict, i: int) -> list:
+    """
+    The findings question `i` is answered from: the steps tagged to it, then
+    any other step whose evidence its own words ask for (_RESEARCH_TOPIC).
+    Geometry first, scores last (_evidence_rank).
+    """
+    q = rec["questions"][i - 1]
+    own = [f for f in rec["findings"] if f["question"] == i]
+    # Only measured or searched evidence is borrowed, never another score: the
+    # Vina step served every question whose words contain "binding", which was
+    # all four of the erlotinib run's, and padded each answer with a score
+    # that describes none of them.
+    other = [f for f in rec["findings"]
+             if f["question"] != i and f["status"] == "done" and f["tool"]
+             and f["tool"] not in _SCORE_EVIDENCE and _serves(f["tool"], q)]
+    # Geometry before scores across both: own-first put the measured hydrogen
+    # bonds last in Q1's block and qwen2.5:14b answered "how does erlotinib
+    # bind?" from the Vina score that led it.
+    return sorted(own + other,
+                  key=lambda f: (_evidence_rank(f)[0], 0 if f["question"] == i else 1,
+                                 f["step"]))
+
+
+def _research_cannot(rec: dict, i: int) -> str:
+    """Why question `i` cannot be answered from what ran, or ''."""
+    done = {f["tool"] for f in rec["findings"] if f["status"] == "done" and f["tool"]}
+    q = rec["questions"][i - 1]
+    for pattern, answering, why in _RESEARCH_CANNOT:
+        if pattern.search(q) and not (answering & done):
+            return why
+    return ""
+
+
 _FINDING_SCHEMA = {
     "type": "object",
     "properties": {"answers": {"type": "array", "items": {
@@ -778,15 +1040,39 @@ def _research_answers(rec: dict) -> list:
     # qwen2.5:14b answered "what is the ΔΔG of those mutations?" from the
     # conservation step tagged to it and quoted the ΔΔG step's number, so the
     # report's answer contradicted the evidence printed under it.
+    line = (lambda f: f"[step {f['step']} {f['tool'] or 'words'} — {f['status']}] "
+                      f"{f['goal']}: {f['evidence'][:1200]}")
     by_q: dict = {}
-    for f in rec["findings"]:
-        by_q.setdefault(f["question"], []).append(
-            f"[step {f['step']} {f['tool'] or 'words'} — {f['status']}] "
-            f"{f['goal']}: {f['evidence'][:1200]}")
+    for f in sorted(rec["findings"], key=_evidence_rank):
+        if not f["question"]:
+            by_q.setdefault(0, []).append(line(f))
     ev = []
     for i in range(1, len(rec["questions"]) + 1):
         ev.append(f"EVIDENCE FOR Q{i}:")
-        ev += by_q.get(i) or ["(no step of the plan produced evidence for this question)"]
+        # The steps tagged to this question and the steps whose evidence its
+        # own words ask for (_question_findings): the drafter tags one step to
+        # one question and tags them wrongly. Measured geometry leads the
+        # block; a borrowed line says which question it was tagged to.
+        block = [line(f) + ("" if f["question"] == i else
+                            f" [tagged to Q{f['question']}]" if f["question"]
+                            else " [tagged to no question]")
+                 for f in _question_findings(rec, i)]
+        ev += block or ["(no step of the plan produced evidence for this question)"]
+        by_q[i] = block
+        # Named per question, not left to the system rule: with both kinds in
+        # Q1's block, and the geometry first, qwen2.5:14b still answered "how
+        # does erlotinib bind?" with the Vina score alone three runs running.
+        kinds = {f["tool"] for f in _question_findings(rec, i) if f["status"] == "done"}
+        if kinds & _GEOMETRY_EVIDENCE and kinds & _SCORE_EVIDENCE:
+            ev.append(f"ANSWER Q{i} FROM THE MEASURED GEOMETRY ABOVE — name the residues "
+                      "and their distances. A score (docking, ΔΔG, ESM-2) belongs in this "
+                      "answer only as what it is: a pose check or a prediction, after the "
+                      "geometry, never instead of it.")
+        cannot = _research_cannot(rec, i)
+        if cannot:
+            ev.append(f"NOT ANSWERABLE FROM THIS EVIDENCE — {cannot}. Say so plainly as "
+                      "the answer to this question, and name what would answer it; "
+                      "report the evidence above only as what it is.")
     if by_q.get(0):
         ev.append("OTHER STEPS (context — evidence for no question):")
         ev += by_q[0]
@@ -801,7 +1087,13 @@ def _research_answers(rec: dict) -> list:
         "does not answer the question, say plainly that it does not and what is missing. "
         "Never state a prediction as a measurement and never add a claim no evidence line "
         "supports. Answer each question from the evidence listed under THAT question only; "
-        "another question's evidence is not an answer to this one.")
+        "another question's evidence is not an answer to this one. When a question's "
+        "evidence holds both measured geometry (contacts, distances, interactions) and a "
+        "score (docking, ΔΔG, ESM-2), answer it with the geometry — name the residues and "
+        "their distances; a score describes neither how a molecule binds nor what a "
+        "mutation does to binding. Anything taken from a paper is attributed in the "
+        "answer with the PMID or DOI the evidence prints beside it, and no paper the "
+        "evidence does not list is cited.")
     limits = _research_limits(rec)
     user = (f"GOAL: {rec['goal']}\n\nQUESTIONS:\n"
             + "\n".join(f"{i}. {q}" for i, q in enumerate(rec["questions"], 1))
@@ -858,7 +1150,10 @@ def _research_report(rec: dict, status=None) -> str:
     for i, q in enumerate(rec["questions"], 1):
         lines += [f"**Q{i}. {q}**"]
         a = by_q.get(i)
-        ev = [f for f in rec["findings"] if f["question"] == i]
+        # The same evidence the answer was written from, borrowed steps and
+        # all: printed under another question, the reader saw an answer whose
+        # numbers appeared nowhere beneath it.
+        ev = _question_findings(rec, i)
         # No evidence, no answer: asked a question its plan never served
         # ("how many PDB structures are there for 1CRN?"), qwen2.5:14b
         # answered it from nothing ("There is one").
@@ -866,9 +1161,18 @@ def _research_report(rec: dict, status=None) -> str:
             a = None
         lines.append(a["answer"] if a else
                      "_No finding: no step of the plan produced evidence for this._")
+        # Said by code, not trusted to the findings call: a resistance,
+        # affinity or selectivity question none of the tools that ran can
+        # answer. The answer above reads as if the contact list settled it.
+        cannot = _research_cannot(rec, i)
+        if cannot:
+            lines.append(f"  _Not answered: {cannot}._")
         for f in ev:
             mark = {"done": "•", "failed": "✗", "skipped": "–"}.get(f["status"], "•")
-            lines.append(f"  {mark} {f['goal']} — {f['evidence'][:600] or f['status']}")
+            also = ("" if f["question"] == i else
+                    f" (step {f['step']}, also evidence for Q{f['question']})"
+                    if f["question"] else f" (step {f['step']})")
+            lines.append(f"  {mark} {f['goal']}{also} — {f['evidence'][:600] or f['status']}")
         if a and a["unsupported"]:
             lines.append("  _Not found in the evidence: " + ", ".join(a["unsupported"])
                          + " — treat with caution._")

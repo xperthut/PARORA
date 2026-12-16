@@ -41,7 +41,12 @@ def run_agent(user_prompt: str, status=None) -> str:
     # waiting on — the rest of the plan then goes on from here.
     more = _research_resume(status)
     if more is not None:
-        reply = f"{reply}\n\n{more}"
+        # The answering request's own reply is context while the run is still
+        # going; once the report is written it says the same thing worse —
+        # the MD goal delivered the phase's plan checklist, a self-check note
+        # about a job that had since finished, and then the report.
+        done = (state.get("research") or {}).get("done")
+        reply = more if done else f"{reply}\n\n{more}"
         _after_request(user_prompt, reply)
     return reply
 
@@ -275,13 +280,25 @@ def _run_agent_loop(user_prompt: str, status=None) -> str:
         "stability",
         "thermostable",
     ))
-    if stability_asked or re.search(r"stabili[sz]", prompt_lower):
+    # …unless the plan being worked through is computing exactly that: an S20
+    # research phase for "how stable is the fold of 1CRN in a short MD run"
+    # had prepared the system and queued the job, and the refusal below came
+    # back in the middle of it, telling the user MD would be needed. The ESM-2
+    # proxy is skipped for the same reason when a ΔΔG step is in the plan.
+    planned_tools = {s.get("tool") for s in ((paused_plan or {}).get("steps") or ())}
+    _rec = state.get("research") or {}
+    if _rec and not _rec.get("done"):
+        planned_tools |= {s.get("tool") for ph in (_rec.get("phases") or ())
+                          for s in (ph.get("steps") or ())}
+    computing_stability = bool(
+        planned_tools & {"run_simulation", "analyze_trajectory", "compute_ddg"})
+    if not computing_stability and (stability_asked or re.search(r"stabili[sz]", prompt_lower)):
         mutations = _stability_mutations(user_prompt)
         if mutations:
             _log(f"🧪 Stability question names mutation(s) {mutations} — ESM-2 proxy estimate")
             _progress(status, "Estimating the mutation's effect with ESM-2…")
             return _stability_estimate(mutations)
-    if stability_asked:
+    if stability_asked and not computing_stability:
         return (
             "Protein stability cannot be determined from a single static "
             "PDB structure alone. Determining stability generally requires "
@@ -500,6 +517,13 @@ def _agent_turns(user_prompt: str, status, plan: dict | None, pending: dict | No
             state["research_declined"] = sorted(
                 set(state.get("research_declined") or ()) | declined_tools)
         declined_tools |= set(state.get("research_declined") or ())
+        # And a "yes" has to outlast it too: the resumed phase is a new
+        # request, with its own task text and no write_hold, so the job card
+        # came back a second time (worded from the Amber build the first pass
+        # had made) and the same job could never be started.
+        if confirmed_tools:
+            state["research_allowed"] = sorted(
+                set(state.get("research_allowed") or ()) | confirmed_tools)
     # S15: asking for a recipe by name asks for the files its steps write
     # (the binding-site report's figure, md_prep's topology) — not held for a
     # Yes / No. Jobs and overwrites are still asked; "always" still asks.

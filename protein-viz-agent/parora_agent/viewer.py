@@ -424,7 +424,7 @@ def build_ngl_html() -> str:
     <style>
       #toolbar{position:absolute;top:0;left:0;width:100%;height:34px;z-index:12;
                display:flex;align-items:center;gap:4px;padding:0 8px;box-sizing:border-box;
-               background:rgba(20,20,24,.85);border-bottom:1px solid rgba(255,255,255,.16);
+               background:#650032;border-bottom:2px solid #BE9F2F;
                font:12px/1 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;}
       #toolbar button{background:transparent;border:1px solid rgba(255,255,255,.22);
                border-radius:5px;color:#e8e8ea;padding:4px 10px;cursor:pointer;font:inherit;}
@@ -432,7 +432,7 @@ def build_ngl_html() -> str:
       .tbgrp{position:relative;}
       .tbgrp-right{margin-left:auto;}
       .tbdrop{position:absolute;top:100%;left:0;z-index:13;display:flex;flex-direction:column;
-              min-width:190px;background:rgba(20,20,24,.94);border:1px solid rgba(255,255,255,.2);
+              min-width:190px;background:rgba(20,20,24,.94);border:1px solid #BE9F2F;
               border-radius:6px;padding:4px;box-shadow:0 6px 18px rgba(0,0,0,.4);}
       .tbdrop[hidden]{display:none;}
       .tbdrop button{background:transparent;border:0;color:#e8e8ea;text-align:left;
@@ -446,7 +446,7 @@ def build_ngl_html() -> str:
                   color:#e8e8ea;padding:6px 10px;cursor:pointer;font:inherit;white-space:nowrap;}
       #nav .grp button:last-child{border-right:0;}
       #nav button:hover{background:rgba(255,255,255,.18);}
-      #nav button.on{background:#2f6feb;color:#fff;}
+      #nav button.on{background:#650032;color:#fff;}
       #penbox,#stylebox{position:absolute;top:78px;left:8px;z-index:20;width:264px;
               background:rgba(20,20,24,.94);border:1px solid rgba(255,255,255,.2);
               border-radius:8px;color:#e8e8ea;padding:8px 10px 10px;
@@ -465,7 +465,7 @@ def build_ngl_html() -> str:
               background:#15151a;color:#e8e8ea;border:1px solid rgba(255,255,255,.22);
               border-radius:5px;padding:3px 5px;font:inherit;}
       #stylebox #st-alpha-v{flex:0 0 34px;text-align:right;color:#aab;}
-      .btn{background:#2f6feb;border:0;color:#fff;border-radius:5px;padding:5px 12px;
+      .btn{background:#650032;border:0;color:#fff;border-radius:5px;padding:5px 12px;
               cursor:pointer;font:inherit;}
       #pen-list{max-height:150px;overflow:auto;margin-top:4px;}
       #pen-list .lbl{display:flex;align-items:center;gap:6px;padding:3px 0;
@@ -477,7 +477,7 @@ def build_ngl_html() -> str:
       #pen-list .lbl button{background:transparent;border:0;color:#bbb;cursor:pointer;padding:0 3px;}
       #pen-list .lbl button:hover{color:#fff;}
       #wrap.penning #viewport{cursor:crosshair;}
-      #legend .leg.active{outline:2px solid #2f6feb;outline-offset:-2px;}
+      #legend .leg.active{outline:2px solid #BE9F2F;outline-offset:-2px;}
       #legend{position:absolute;top:42px;right:8px;z-index:10;display:flex;flex-direction:column;
               gap:4px;align-items:flex-end;
               font:12px/1 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;}
@@ -499,7 +499,7 @@ def build_ngl_html() -> str:
                border-radius:8px;padding:10px 12px;color:#e8e8ea;
                font:12px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;}
       #snapbox .row{display:flex;align-items:center;gap:8px;margin-bottom:8px;}
-      #snapbox .btn{background:#2f6feb;border:0;color:#fff;padding:5px 12px;
+      #snapbox .btn{background:#650032;border:0;color:#fff;padding:5px 12px;
                     border-radius:5px;cursor:pointer;font:inherit;text-decoration:none;}
       #snapbox img{max-width:100%;border-radius:6px;
                    background:repeating-conic-gradient(#2a2a30 0% 25%,#1c1c22 0% 50%)
@@ -518,7 +518,7 @@ def build_ngl_html() -> str:
       #helpbox td{padding:2px 14px 2px 0;vertical-align:top;}
       #helpbox td:first-child{color:#9fd0ff;white-space:nowrap;}
       #helpbox .dim{color:#9a9aa2;font-weight:normal;}
-      #helpbox .close{background:#2f6feb;border:0;color:#fff;padding:5px 12px;
+      #helpbox .close{background:#650032;border:0;color:#fff;padding:5px 12px;
                       border-radius:5px;cursor:pointer;font:inherit;}
     </style>
 
@@ -662,7 +662,7 @@ def build_ngl_html() -> str:
             box.style.cssText = "position:absolute;z-index:40;left:" +
                 Math.max(4, Math.min(px, wrap.clientWidth - 190)) + "px;top:" +
                 Math.max(4, Math.min(py, wrap.clientHeight - 34)) + "px;width:180px;" +
-                "background:#15151a;color:#e8e8ea;border:1px solid #2f6feb;border-radius:5px;" +
+                "background:#15151a;color:#e8e8ea;border:1px solid #BE9F2F;border-radius:5px;" +
                 "padding:5px 7px;font:12px -apple-system,BlinkMacSystemFont,sans-serif;";
             wrap.appendChild(box);
             box.focus(); box.select();

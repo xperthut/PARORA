@@ -1,0 +1,7 @@
+# Meharry brand colors: maroon PMS 222, gold PMS 457 (sampled from the SACS logo).
+# Gold is the accent in dark mode, where maroon would not be readable.
+[theme.light]
+primaryColor = "#650032"
+
+[theme.dark]
+primaryColor = "#BE9F2F"

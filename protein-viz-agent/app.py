@@ -39,6 +39,9 @@ if not _LOGO_NOTEXT.exists():
 _LOGO = _HERE / "logo" / "logo.png"
 if not _LOGO.exists():
     _LOGO = _HERE.parent / "logo" / "logo.png"
+_SACS_LOGO = _HERE / "logo" / "sacs_logo.png"
+if not _SACS_LOGO.exists():
+    _SACS_LOGO = _HERE.parent / "logo" / "sacs_logo.png"
 
 st.set_page_config(
     page_title="Molecular Agent",
@@ -46,8 +49,18 @@ st.set_page_config(
     layout="wide",
 )
 
+# Meharry brand colors; buttons and other accents come from .streamlit/config.toml.
+_MAROON, _GOLD, _GOLD_LIGHT = "#650032", "#BE9F2F", "#EBCE7B"
+_heading = _GOLD_LIGHT if st.context.theme.type == "dark" else _MAROON
+
 st.markdown(
     "<style>"
+    f"h1, h2, h3 {{ color: {_heading} !important; }}"
+    f"hr {{ border-color: {_GOLD} !important; background-color: {_GOLD} !important; }}"
+    "[data-testid='stChatMessageAvatarUser'] "
+    f"{{ background: {_MAROON} !important; color: #fff !important; }}"
+    "[data-testid='stChatMessageAvatarAssistant'] "
+    f"{{ background: {_GOLD} !important; color: #fff !important; }}"
     "header[data-testid='stHeader'] { height: 0; visibility: hidden; }"
     "[data-testid='stToolbar'] { display: none; }"
     ".block-container { padding-top: 1rem !important; "
@@ -57,27 +70,35 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# ── Compact header: logo + product name + one-line description ────────────────
+# ── Compact header: logo + product name + one-line description, SACS logo right ─
 # Built as one inline-flex block, not st.columns — columns reserve a fixed
 # fraction of the page width per column regardless of the image's actual
 # size, which left a wide dead gap between the 48px logo and the title.
 _logo_b64 = base64.b64encode(_LOGO.read_bytes()).decode() if _LOGO.exists() else None
 _logo_img = (
     f"<img src='data:image/png;base64,{_logo_b64}' "
-    "style='width:48px;height:48px;object-fit:contain;flex-shrink:0;'>"
+    "style='width:48px;height:48px;object-fit:contain;flex-shrink:0;"
+    "background:#fff;border-radius:8px;padding:3px;box-sizing:content-box;'>"
     if _logo_b64 else ""
 )
+# Meharry brand rule: never stretch, tint or crop the logo, so only its height is set.
+_sacs_b64 = base64.b64encode(_SACS_LOGO.read_bytes()).decode() if _SACS_LOGO.exists() else None
+_sacs_img = (
+    f"<img src='data:image/png;base64,{_sacs_b64}' "
+    "alt='Meharry School of Applied Computational Sciences' "
+    "style='height:60px;width:auto;margin-left:auto;flex-shrink:0;'>"
+    if _sacs_b64 else ""
+)
 st.markdown(
-    f"<div style='display:flex;align-items:center;gap:12px;'>"
+    f"<div style='display:flex;align-items:center;gap:12px;background:{_MAROON};"
+    f"border-bottom:4px solid {_GOLD};border-radius:8px;padding:12px 18px;margin-bottom:1rem;'>"
     f"{_logo_img}"
     "<div style='display:flex;flex-direction:column;justify-content:center;'>"
-    "<span style='font-size:1.6rem;font-weight:700;line-height:1.2;'>Molecular Agent</span>"
-    "<span style='font-size:0.85rem;color:#888;'>Natural language → Tool-calling agent → Analyze and visualize molecular structures</span>"
-    "</div></div>",
+    "<span style='font-size:1.6rem;font-weight:700;line-height:1.2;color:#fff;'>Molecular Agent</span>"
+    f"<span style='font-size:0.85rem;color:{_GOLD_LIGHT};'>Natural language → Tool-calling agent → Analyze and visualize molecular structures</span>"
+    f"</div>{_sacs_img}</div>",
     unsafe_allow_html=True,
 )
-
-st.divider()
 
 # ── Agent core (S16) ──────────────────────────────────────────────────────────
 # Tools, the agent loop and the scene builder live in parora_agent/, shared

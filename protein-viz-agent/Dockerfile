@@ -19,6 +19,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 # before any online search, so the image still works without them.
 # Everything else works out of the box.
 COPY protein-viz-agent/app.py .
+COPY protein-viz-agent/.streamlit/ ./.streamlit/
 # S16: the agent core app.py (and app_lite.py / server.py) import.
 COPY protein-viz-agent/parora_agent/ ./parora_agent/
 COPY protein-viz-agent/parora_logging.py .

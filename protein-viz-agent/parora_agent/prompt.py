@@ -95,9 +95,7 @@ TOOL_DISPATCH = {
     "list_labels":       lambda a: tool_list_labels(),
     "inspect_preparation": lambda a: tool_inspect_preparation(a.get("target", "")),
     "prepare_structure": lambda a: tool_prepare_structure(
-        a.get("target", ""), a.get("profile", "amber"), a.get("model", 0),
-        bool(a.get("add_hydrogens", False)), a.get("keep_waters"),
-        a.get("keep_ligands")),
+        **_known_args(tool_prepare_structure, a)),
     "orient_membrane":   lambda a: tool_orient_membrane(a.get("target", ""),
                                                         a.get("source", "auto"),
                                                         a.get("n_ter", "in"),
@@ -108,6 +106,7 @@ TOOL_DISPATCH = {
                                                        a.get("lipids", ""),
                                                        a.get("ratios", "")),
     "membrane_status":   lambda _: tool_membrane_status(),
+    "cancel_membrane_build": lambda _: tool_cancel_membrane_build(),
     "parameterize_ligand":   lambda a: tool_parameterize_ligand(**_known_args(tool_parameterize_ligand, a)),
     "setup_amber":           lambda a: tool_setup_amber(**_known_args(tool_setup_amber, a)),
     "run_simulation":        lambda a: tool_run_simulation(**_known_args(tool_run_simulation, a)),
@@ -161,6 +160,12 @@ TOOL_DISPATCH = {
                                                       a.get("include_water", False)),
     "add_structure":     lambda a: tool_add_structure(a.get("pdb_id", "")),
     "remove_structure":  lambda a: tool_remove_structure(a.get("target", "")),
+    "set_active_structure": lambda a: tool_set_active_structure(
+        a.get("target", "") or a.get("structure", "")),
+    "show_structure":    lambda a: tool_show_structure(
+        a.get("target", "") or a.get("structure", ""),
+        True if a.get("visible") is None else bool(a.get("visible"))),
+    "clear_measurements": lambda a: tool_clear_measurements(a.get("kind", "all")),
     "list_structures":   lambda _: tool_list_structures(),
     "describe_structure": lambda a: tool_describe_structure(a.get("target", ""),
                                                             a.get("detail", "brief")),

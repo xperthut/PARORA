@@ -194,7 +194,24 @@ TOOLS = [
                 "model": {"type": "number", "description": "which NMR state to keep; 0 for the representative one"},
                 "add_hydrogens": {"type": "boolean", "description": "also run reduce to protonate it"},
                 "keep_waters": {"type": "boolean"},
-                "keep_ligands": {"type": "boolean"}
+                "keep_ligands": {"type": "boolean"},
+                "keep_ions": {"type": "boolean"},
+                "keep_additives": {"type": "boolean",
+                                   "description": ("keep crystallisation additives — "
+                                                   "glycerol, PEG, sulfate, buffer")},
+                "chains": {"type": "string",
+                           "description": ("comma-separated chain ids to keep, e.g. "
+                                           "'A' or 'A,B'; empty keeps every chain")},
+                "altloc": {"type": "string",
+                           "description": ("alternate conformations: 'occupancy' "
+                                           "(default), 'first', 'keep', or a letter "
+                                           "like 'A'")},
+                "mse_to_met": {"type": "boolean",
+                               "description": "selenomethionine becomes methionine"},
+                "cys_to_cyx": {"type": "boolean",
+                               "description": "rename disulfide cysteines CYX (Amber)"},
+                "renumber": {"type": "boolean",
+                             "description": "renumber residues from 1 per chain"}
             }, "required": []}
         }
     },
@@ -1317,6 +1334,63 @@ TOOLS = [
         "function": {
             "name": "list_labels",
             "description": "List the text labels currently pinned to the scene.",
+            "parameters": {"type": "object", "properties": {}, "required": []}
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "set_active_structure",
+            "description": ("Make one of the loaded structures the active one, so "
+                            "selections and analysis apply to it. Use for 'work on "
+                            "1UBQ now', 'switch to the prepared copy', 'make 4HHB "
+                            "active', 'analyse the other one instead'."),
+            "parameters": {"type": "object", "properties": {
+                "target": {"type": "string",
+                           "description": "PDB id or label of the structure to activate"}
+            }, "required": ["target"]}
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "show_structure",
+            "description": ("Draw or stop drawing a WHOLE loaded structure without "
+                            "unloading it, keeping its layers and any superposition. "
+                            "Use for 'hide 1M17 for now', 'show 4HHB again', 'just "
+                            "look at the prepared copy', 'bring the other structure "
+                            "back'. For part of a structure use hide/show instead."),
+            "parameters": {"type": "object", "properties": {
+                "target":  {"type": "string",
+                            "description": "PDB id or label; 'all' for every structure"},
+                "visible": {"type": "boolean",
+                            "description": "true to draw it, false to hide it"}
+            }, "required": ["target"]}
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "clear_measurements",
+            "description": ("Remove the dashed measurement and interaction lines from "
+                            "the viewer. Use for 'clear the measurements', 'remove the "
+                            "distance lines', 'get rid of the interaction lines', 'take "
+                            "the dashed lines off'. Structures and colours are kept."),
+            "parameters": {"type": "object", "properties": {
+                "kind": {"type": "string",
+                         "description": ("'measurements' for distances, angles and "
+                                         "dihedrals, 'interactions' for interaction "
+                                         "lines, 'all' for both (default)")}
+            }, "required": []}
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "cancel_membrane_build",
+            "description": ("Stop the running membrane (PACKMOL-Memgen) build. Use for "
+                            "'cancel the membrane build', 'stop packing the lipids', "
+                            "'kill the membrane job'. Its files are kept."),
             "parameters": {"type": "object", "properties": {}, "required": []}
         }
     },

@@ -189,6 +189,20 @@
       transition: all 0.15s;
     }
     #reset-btn:hover { border-color: #94a3b8; color: #374151; }
+    #chat-actions { display: flex; gap: 0.4rem; }
+    #chat-actions > button { flex: 1; }
+    #upload-btn {
+      padding: 0.45rem 0.7rem; border: 1px solid #cbd5e1; border-radius: 8px;
+      background: #fff; color: #475569; font-size: 0.82rem; cursor: pointer;
+    }
+    #upload-btn:hover { border-color: #94a3b8; color: #374151; }
+    .files { margin-top: 0.5rem; display: flex; flex-direction: column; gap: 0.25rem; }
+    .files a {
+      font-size: 0.78rem; color: #650032; text-decoration: none;
+      border: 1px solid #e2e8f0; border-radius: 6px; padding: 0.25rem 0.5rem;
+      background: #fff;
+    }
+    .files a:hover { border-color: #650032; }
 
     /* ── Right panel: 3D viewer ── */
     #viewer-panel {
@@ -301,7 +315,11 @@
       <textarea id="prompt" rows="4" placeholder="e.g. Load insulin receptor, find pockets, color by conservation…"></textarea>
       <button id="send-btn">Send</button>
     </div>
-    <button id="reset-btn">⟳ Clear scene</button>
+    <div id="chat-actions">
+      <button id="reset-btn">⟳ Clear scene</button>
+      <button id="upload-btn" title="Load a .pdb / .cif file from this computer">📎 Upload</button>
+      <input id="upload-input" type="file" accept=".pdb,.ent,.cif" hidden>
+    </div>
   </div>
 
   <div id="viewer-panel">
@@ -340,6 +358,24 @@
     msgs.scrollTop = msgs.scrollHeight;
     return b;
   }
+  // A reply that wrote files: the agent only ever named their path on the
+  // server, which is no use from another machine. /api/file serves them back
+  // by token, and only files this session's own tool calls wrote.
+  function addFiles(bubble, files) {
+    if (!files || !files.length) return;
+    const box = document.createElement("div");
+    box.className = "files";
+    files.forEach((f) => {
+      const a = document.createElement("a");
+      a.href = "/api/file/" + encodeURIComponent(f.token);
+      a.setAttribute("download", f.name);
+      a.textContent = "⬇︎ " + f.name;
+      a.title = "Written by " + f.tool;
+      box.appendChild(a);
+    });
+    bubble.appendChild(box);
+  }
+
   function setBusy(on, text) {
     document.getElementById("status-text").classList.toggle("busy", on);
     document.getElementById("progress-bar").classList.toggle("hidden", !on);
@@ -411,7 +447,7 @@
       msgs.innerHTML = "";
       let last = null;
       (st.messages || []).forEach(m => { last = addMsg(m.role, md(m.content)); });
-      if (last) showOptions(last, reply.options);
+      if (last) { showOptions(last, reply.options); addFiles(last, st.files); }
       reloadViewer(st.scene);
       setBusy(false);
       msgs.scrollTop = msgs.scrollHeight;
@@ -419,6 +455,7 @@
     }
     bubble.innerHTML = md((reply && reply.text) || "(no reply)");
     if (trace.textContent) bubble.appendChild(trace);
+    if (reply) addFiles(bubble, reply.files);
     if (reply) { showOptions(bubble, reply.options); if ("scene" in reply) reloadViewer(reply.scene); }
     setBusy(false);
     msgs.scrollTop = msgs.scrollHeight;
@@ -428,6 +465,27 @@
   promptEl.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(promptEl.value); }
   });
+  const uploadInput = document.getElementById("upload-input");
+  document.getElementById("upload-btn").addEventListener("click", () => uploadInput.click());
+  uploadInput.addEventListener("change", async () => {
+    const file = uploadInput.files && uploadInput.files[0];
+    if (!file) return;
+    uploadInput.value = "";
+    addMsg("user", md("📎 " + file.name));
+    const bubble = addMsg("assistant", "<i>Uploading…</i>");
+    setBusy(true, "Uploading " + file.name);
+    try {
+      const res = await fetch("/api/upload?name=" + encodeURIComponent(file.name),
+                              { method: "POST", body: file });
+      const out = await res.json();
+      bubble.innerHTML = md(out.text || "Upload failed.");
+      if (out.ok) reloadViewer(out.scene);
+    } catch (e) {
+      bubble.innerHTML = md("Upload failed: " + e);
+    }
+    setBusy(false);
+  });
+
   document.getElementById("reset-btn").addEventListener("click", async () => {
     await fetch("/api/reset", { method: "POST" });
     msgs.innerHTML = "";
@@ -469,7 +527,11 @@
 
   // A reload of the page keeps the session (cookie): replay its chat.
   fetch("/api/state").then(r => r.json()).then(s => {
-    (s.messages || []).forEach(m => addMsg(m.role, md(m.content)));
+    let lastBubble = null;
+    (s.messages || []).forEach(m => { lastBubble = addMsg(m.role, md(m.content)); });
+    // Which reply wrote which file is not kept per message, so the session's
+    // files hang off the last one rather than being lost on a reload.
+    if (lastBubble) addFiles(lastBubble, s.files);
     sceneKey = s.scene;
   });
 </script>

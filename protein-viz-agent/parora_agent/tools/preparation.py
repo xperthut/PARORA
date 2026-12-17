@@ -126,7 +126,10 @@ def prepare_structure(target: str = "", profile: str = "amber", model=None,
 
 def tool_prepare_structure(target: str = "", profile: str = "amber",
                            model: int = 0, add_hydrogens: bool = False,
-                           keep_waters=None, keep_ligands=None) -> ToolResult:
+                           keep_waters=None, keep_ligands=None,
+                           keep_ions=None, keep_additives=None, chains: str = "",
+                           altloc: str = "", mse_to_met=None, cys_to_cyx=None,
+                           renumber=None) -> ToolResult:
     """
     Clean a structure up and load the cleaned copy.
 
@@ -141,6 +144,13 @@ def tool_prepare_structure(target: str = "", profile: str = "amber",
         add_hydrogens: Also run `reduce` to protonate it.
         keep_waters  : Override the profile's choice about waters.
         keep_ligands : Override the profile's choice about ligands.
+        keep_ions    : Override the profile's choice about ions.
+        keep_additives: Keep crystallisation additives (glycerol, PEG, sulfate).
+        chains       : Comma-separated chain ids to keep; empty keeps them all.
+        altloc       : "occupancy" (default), "first", "keep", or a letter.
+        mse_to_met   : Convert selenomethionine to methionine.
+        cys_to_cyx   : Rename disulfide cysteines to CYX (Amber naming).
+        renumber     : Renumber residues sequentially per chain from 1.
 
     Returns:
         A description of what changed, or an error message.
@@ -148,11 +158,34 @@ def tool_prepare_structure(target: str = "", profile: str = "amber",
     if not structures():
         return _fail(NO_STRUCTURE)
     overrides = {}
-    if keep_waters is not None:
-        overrides["keep_waters"] = bool(keep_waters)
-    if keep_ligands is not None:
-        overrides["keep_ligands"] = bool(keep_ligands)
+    for name, value in (("keep_waters", keep_waters), ("keep_ligands", keep_ligands),
+                        ("keep_ions", keep_ions), ("keep_additives", keep_additives),
+                        ("mse_to_met", mse_to_met), ("cys_to_cyx", cys_to_cyx),
+                        ("renumber", renumber)):
+        if value is not None:
+            overrides[name] = bool(value)
+    # "occupancy" / "first" / "keep" / a chain-wide letter: anything else is
+    # the model inventing a policy prepare() would not recognise.
+    if altloc:
+        want = str(altloc).strip()
+        if want.lower() in ("occupancy", "first", "keep"):
+            overrides["altloc"] = want.lower()
+        elif len(want) == 1 and want.isalpha():
+            overrides["altloc"] = want.upper()
+        else:
+            return _fail(f"'{altloc}' is not an alternate-conformation policy. Use "
+                         f"'occupancy' (best-occupied, the default), 'first', 'keep', "
+                         f"or a single altloc letter such as 'A'.")
+    want_chains = [c.strip().upper() for c in re.split(r"[,\s/]+", chains or "") if c.strip()]
+    if want_chains:
+        entry, finding = inspection_for(target)
+        have = sorted({c["chain"] for c in ((finding or {}).get("chains") or [])})
+        missing = [c for c in want_chains if c not in have]
+        if have and missing:
+            return _fail(f"{(entry or {}).get('pdb_id', 'This structure')} has no chain "
+                         f"{', '.join(missing)}. Chains present: {', '.join(have)}.")
     record, err = prepare_structure(target, profile, model=int(model) or None,
+                                    chains=want_chains or None,
                                     add_h=bool(add_hydrogens), **overrides)
     if err:
         return _fail(err)
@@ -167,13 +200,16 @@ def tool_prepare_structure(target: str = "", profile: str = "amber",
     outstanding = [c["text"] for c in prp.readiness(record["finding"],
                                                     "rosetta" if profile == "rosetta"
                                                     else "amber") if not c["ok"]]
+    kept = (f" Kept only chain {', '.join(want_chains)}." if want_chains else "")
     out = [f"Prepared {record['source']} with the {profile} profile and loaded it "
-           f"as {label}: {prp.report_text(record['report'], oneline=True)}"]
+           f"as {label}: {prp.report_text(record['report'], oneline=True)}{kept}"]
     if outstanding:
         out.append("Still outstanding: " + "; ".join(outstanding))
     rep_ = record["report"]
     return _ok(" ".join(out),
                {"source": record["source"], "loaded": label, "profile": profile,
+                "chains_kept": want_chains or None,
+                "altloc": overrides.get("altloc"),
                 "atoms_after": rep_.get("atoms_after"),
                 "hydrogens_added": rep_.get("hydrogens_added"),
                 "disulfide_cysteines": rep_.get("cys_renamed"),

@@ -59,9 +59,20 @@ left, right = st.columns([1, 2])
 with left:
     box = st.container(height=520)
     with box:
-        for msg in state.messages:
+        for mi, msg in enumerate(state.messages):
             with st.chat_message(msg["role"]):
                 st.markdown(msg["content"])
+                # A reply that wrote files: the panels app.py has are not here,
+                # so this is the only way to get them off the machine.
+                for fi, (fp, ft) in enumerate(msg.get("files") or []):
+                    try:
+                        data = Path(fp).read_bytes()
+                    except OSError:
+                        continue
+                    st.download_button(f"⬇︎ {Path(fp).name}", data, Path(fp).name,
+                                       key=f"lite_dl_{mi}_{fi}",
+                                       help=f"Written by {ft}",
+                                       use_container_width=True)
 
     clicked = None
     pending = state.get("clarify")
@@ -72,12 +83,24 @@ with left:
                          use_container_width=True):
                 clicked = o["label"]
 
+    with st.expander("📎 Upload a structure", expanded=False):
+        up = st.file_uploader("A .pdb / .cif file from this computer",
+                              type=["pdb", "ent", "cif"], key="lite_upload",
+                              label_visibility="collapsed")
+        if up is not None and state.get("_lite_upload_done") != up.name:
+            res = core.register_uploaded_structure(up.name, up.getvalue())
+            state._lite_upload_done = up.name
+            state.messages.append({"role": "user", "content": f"📎 Uploaded {up.name}"})
+            state.messages.append({"role": "assistant", "content": res.summary})
+            st.rerun()
+
     if prompt := (st.chat_input("e.g. Load 4HHB and show the heme contacts") or clicked):
         state.messages.append({"role": "user", "content": prompt})
         with st.status("🤖 Working on it…", expanded=True) as status:
             reply = core.run_agent(prompt, status=status)
             status.update(label="✅ Done", state="complete", expanded=False)
-        state.messages.append({"role": "assistant", "content": reply})
+        state.messages.append({"role": "assistant", "content": reply,
+                               "files": core.request_files(state.get("request_no"))})
         st.rerun()
 
     c1, c2 = st.columns(2)

@@ -128,6 +128,36 @@ def _sse(kind: str, data: dict) -> str:
     return f"data: {json.dumps({'evt': kind, **data})}\n\n"
 
 
+def _request_files_payload() -> list:
+    """This request's own written files, newest first (see _reply_files)."""
+    return [{"name": Path(p).name, "tool": t,
+             "token": hashlib.sha1(p.encode()).hexdigest()[:16]}
+            for p, t in core.request_files(core.state.get("request_no"))]
+
+
+def _reply_files(sess: _Session = None) -> list:
+    """
+    The files this session has written, as download entries for the page.
+
+    Must be called inside rt.session. The token is what /api/file takes: a
+    browser may only fetch a path this session's own tool calls produced, so
+    no path from the request ever reaches the filesystem.
+    """
+    out = []
+    for path, tool in core.request_files(None, limit=60):
+        out.append({"name": Path(path).name, "tool": tool,
+                    "token": hashlib.sha1(path.encode()).hexdigest()[:16]})
+    return out
+
+
+def _file_for_token(token: str):
+    """The path this session wrote whose token is `token`, or None."""
+    for path, _tool in core.request_files(None, limit=200):
+        if hashlib.sha1(path.encode()).hexdigest()[:16] == token:
+            return Path(path)
+    return None
+
+
 def _clarify_options() -> list:
     q = core.state.get("clarify")
     return [o["label"] for o in (q or {}).get("options", [])]
@@ -160,6 +190,7 @@ def _run_stream(sess: _Session, prompt: str):
                 # redraws it from /api/state.
                 put("reply", {"text": reply, "options": _clarify_options(),
                               "scene": _scene_key(),
+                              "files": _request_files_payload(),
                               "reload_chat": bool(core.state.pop("_chat_replaced", False))})
             finally:
                 sess.lock.release()
@@ -253,6 +284,50 @@ async def viewer_event(request: Request):
     return _with_cookie(JSONResponse({"changed": changed, "scene": key}), sid)
 
 
+@app.post("/api/upload")
+async def upload(request: Request):
+    """
+    A structure file from the browser. The body is the file; `name` names it.
+
+    Raw body rather than a multipart form on purpose: the page sends the File
+    object straight through, and the agent needs nothing else about it.
+    """
+    sid, sess = _get_session(request)
+    name = request.query_params.get("name", "upload.pdb")
+    data = await request.body()
+    if len(data) > 64 * 1024 * 1024:
+        return _with_cookie(JSONResponse(
+            {"ok": False, "text": "That file is larger than 64 MB."}, 400), sid)
+    if not sess.lock.acquire(blocking=False):
+        return _with_cookie(JSONResponse(
+            {"ok": False, "busy": True,
+             "text": "Still working on the previous request."}), sid)
+    try:
+        with rt.session(sess.state):
+            core.init_session()
+            result = core.register_uploaded_structure(name, data)
+            if result.ok:
+                core.project_autosave_if_changed("upload")
+            body = {"ok": bool(result.ok), "text": result.summary,
+                    "scene": _scene_key()}
+    finally:
+        sess.lock.release()
+    return _with_cookie(JSONResponse(body), sid)
+
+
+@app.get("/api/file/{token}")
+async def file(request: Request, token: str):
+    """Download one file this session's own tool calls wrote."""
+    sid, sess = _get_session(request)
+    with rt.session(sess.state):
+        path = _file_for_token(token)
+    if path is None or not path.is_file():
+        return _with_cookie(JSONResponse({"error": "No such file in this session."},
+                                         404), sid)
+    return _with_cookie(FileResponse(str(path), filename=path.name,
+                                     media_type="application/octet-stream"), sid)
+
+
 @app.post("/api/reset")
 async def reset(request: Request):
     sid, sess = _get_session(request)
@@ -276,6 +351,7 @@ async def state(request: Request):
             "messages": core.state.get("messages", []),
             "project": (core.state.get("project") or {}).get("name"),
             "options": _clarify_options(),
+            "files": _reply_files(),
             "scene": _scene_key(),
         }
     return _with_cookie(JSONResponse(body), sid)

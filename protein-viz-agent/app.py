@@ -2896,9 +2896,21 @@ with left:
     # Scrollable chat history container
     chat_container = st.container(height=420)
     with chat_container:
-        for msg in st.session_state.messages:
+        for _mi, msg in enumerate(st.session_state.messages):
             with st.chat_message(msg["role"]):
                 st.markdown(msg["content"])
+                # A reply that wrote files only ever said where they are on
+                # disk — no use from another machine, and the equivalent
+                # toolbar panel has always had a download button.
+                for _fi, (_fp, _ft) in enumerate(msg.get("files") or []):
+                    try:
+                        _bytes = Path(_fp).read_bytes()
+                    except OSError:
+                        continue
+                    st.download_button(f"⬇︎ {Path(_fp).name}", _bytes,
+                                       Path(_fp).name, key=f"dl_{_mi}_{_fi}",
+                                       help=f"Written by {_ft}",
+                                       use_container_width=True)
                 if msg.get("fb"):
                     st.feedback("thumbs", key=f"fb_{msg['fb']['id']}",
                                 on_change=_save_feedback, args=(msg,))
@@ -2937,6 +2949,24 @@ with left:
                 _clicked = _o["label"]
 
     _jobs_poll_ui()
+
+    # The Load panel has an uploader too; this is the same thing for someone
+    # working only in the chat, who otherwise has no way to get a file off
+    # their own machine into the scene (load_local takes a server path).
+    with st.expander("📎 Upload a structure", expanded=False):
+        _up = st.file_uploader("A .pdb / .cif file from this computer",
+                               type=["pdb", "ent", "cif"], key="chat_upload",
+                               label_visibility="collapsed")
+        if _up is not None and st.session_state.get("_chat_upload_done") != _up.name:
+            _res = register_uploaded_structure(_up.name, _up.getvalue())
+            st.session_state._chat_upload_done = _up.name
+            st.session_state.messages.append(
+                {"role": "user", "content": f"📎 Uploaded {_up.name}"})
+            st.session_state.messages.append(
+                {"role": "assistant", "content": _res.summary})
+            project_autosave_if_changed("upload")
+            st.rerun()
+
     _typed = st.chat_input("e.g. Load pdb id, color chain A red.") or _clicked
     # S13: a finished job's follow-up runs like a typed request.
     _auto = None if _typed else st.session_state.pop("job_followup", None)
@@ -2950,7 +2980,9 @@ with left:
         with st.status("🤖 Working on it…", expanded=True) as status:
             reply = run_agent(prompt, status=status)
             st.session_state.messages.append({"role": "assistant", "content": reply,
-                                              "fb": _feedback_record(prompt)})
+                                              "fb": _feedback_record(prompt),
+                                              "files": request_files(
+                                                  st.session_state.get("request_no"))})
             status.update(label="✅ Done", state="complete", expanded=False)
         st.rerun()
 

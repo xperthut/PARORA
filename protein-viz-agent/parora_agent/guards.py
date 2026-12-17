@@ -90,6 +90,9 @@ NUMBER_GATE_EXEMPT = {
     "clear_superposition", "describe_structure", "list_structures", "clear_scene",
     "prepare_structure", "inspect_preparation", "orient_membrane", "build_membrane",
     "membrane_status", "clear_labels", "list_labels", "describe_fold", "undo_last",
+    # Scene bookkeeping: a structure label, a visibility flag, a line kind.
+    "set_active_structure", "show_structure", "clear_measurements",
+    "cancel_membrane_build",
     # Simulation setup: component codes (08Q, 1PE) and physical settings, no
     # residue selections.
     "parameterize_ligand", "setup_amber", "setup_gromacs", "setup_rosetta_docking",
@@ -108,7 +111,7 @@ NUMBER_GATE_EXEMPT = {
 # Arguments that are free text or styling, never residue numbers.
 NUMBER_GATE_FREE_ARGS = {"color", "text", "name", "style", "rep_type", "filename",
                          "quality", "operator", "profile", "types", "where",
-                         "mutant", "wildtype"}
+                         "mutant", "wildtype", "kind", "altloc"}
 
 
 _VIEWER_VERBS = re.compile(r"\b(colou?r|show|hide|select|highlight|label|zoom|remove|delete|"

@@ -38,22 +38,26 @@ TOOL_GROUPS = {
     "load":     (r"\bload|fetch|download|open|add\b|remove structure|unload|clear|reset|"
                  r"start over|upload|local file",
                  {"fetch_structure", "load_local", "add_structure", "remove_structure",
-                  "clear_scene", "load_protein"}),
+                  "clear_scene", "load_protein", "set_active_structure",
+                  "show_structure"}),
     "style":    (r"show|display|hide|colou?r|transparen|opacit|cartoon|surface|"
                  r"ribbon|spacefill|licorice|ball|stick|backbone|highlight|select|"
                  r"zoom|background|render|image|figure|picture|png|ray ?trace|style",
                  {"select", "select_within", "select_by_bfactor", "show", "hide",
                   "hide_all", "show_all", "color", "set_transparency", "highlight",
-                  "zoom", "set_background", "render_image"}),
+                  "zoom", "set_background", "render_image", "show_structure",
+                  "clear_measurements"}),
     "measure":  (r"distance|how far|angle|dihedral|torsion|contact|near|within|"
                  r"\bclose to\b|measure|segid|resid",
                  {"measure_distance", "measure_angle", "measure_dihedral",
                   "find_contacts", "measure_mda_distance", "measure_mda_angle",
-                  "measure_mda_dihedral", "select_within", "nearby_residues"}),
+                  "measure_mda_dihedral", "select_within", "nearby_residues",
+                  "clear_measurements"}),
     "interact": (r"interact|hydrogen bond|h-?bond|salt bridge|disulfide|"
                  r"pi-?stack|hydrophobic|binding site|active site|pocket",
                  {"find_interactions", "highlight", "find_contacts",
-                  "detect_salt_bridges", "detect_hydrogen_bonds", "detect_contacts"}),
+                  "detect_salt_bridges", "detect_hydrogen_bonds", "detect_contacts",
+                  "clear_measurements"}),
     "pocket":   (r"pocket|cavit|cleft|groove|druggab|binding site|where .*\bbind|"
                  r"fpocket",
                  {"find_pockets", "highlight"}),
@@ -97,7 +101,7 @@ TOOL_GROUPS = {
                  {"run_simulation", "job_status", "cancel_job", "analyze_trajectory"}),
     "membrane": (r"membrane|bilayer|lipid|popc|pope|cholesterol|embed|orient|opm",
                  {"orient_membrane", "build_membrane", "membrane_status",
-                  "add_label", "clear_labels", "list_labels"}),
+                  "cancel_membrane_build", "add_label", "clear_labels", "list_labels"}),
     "label":    (r"label|annotat|mark\b|caption|text|name it|write\b|legend|"
                  r"\bdomain\b|\btm\b|transmembrane|extracellular|intracellular",
                  {"add_label", "clear_labels", "list_labels", "describe_structure"}),
@@ -113,7 +117,8 @@ TOOL_GROUPS = {
                  {"predict_mutation_effect"}),
     "superpose": (r"superpose|superimpose|align|overlay|compare|rmsd|fit\b",
                   {"superpose_structures", "clear_superposition", "list_structures",
-                   "add_structure", "fetch_structure"}),
+                   "add_structure", "fetch_structure", "show_structure",
+                   "set_active_structure"}),
     "memory":   (r"earlier|\bbefore\b|previous|\bago\b|at the start|first time|you (found|"
                  r"measured|saved|computed|got|said)|remember|recall|\bthat (pocket|"
                  r"distance|score|file|result)",

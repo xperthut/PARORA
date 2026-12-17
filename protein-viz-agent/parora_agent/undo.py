@@ -52,6 +52,7 @@ WRITE_TOOLS = {
     "run_simulation":        r"\bmd\b|molecular dynamics|simulat|minimi[sz]|relax|"
                              r"trajector|\bps\b|picosecond|\bns\b",
     "cancel_job":            r"cancel|\bstop|\bkill|abort|terminat",
+    "cancel_membrane_build": r"cancel|\bstop|\bkill|abort|terminat",
     "setup_gromacs":         r"gromacs|\bmdp\b|\bgmx\b",
     "setup_rosetta_docking": r"rosetta|\bdock",
     "setup_qm":              r"\bqm\b|quantum|\bdft\b|gaussian|\borca\b|psi4|b3lyp|wb97|"
@@ -109,6 +110,7 @@ _WRITE_WHAT = {
     "setup_amber":           "write Amber simulation input files",
     "run_simulation":        "start a simulation job",
     "cancel_job":            "cancel a running job",
+    "cancel_membrane_build": "cancel the running membrane build",
     "setup_gromacs":         "write GROMACS simulation input files",
     "setup_rosetta_docking": "write Rosetta docking input files",
     "setup_qm":              "write a QM input file",

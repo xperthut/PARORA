@@ -120,7 +120,8 @@ def _history_block() -> str:
 # Topic words `recall` matches on, besides the tool name and the result text.
 MEMORY_TOPICS = {
     "structure load loaded entry": {"fetch_structure", "add_structure", "load_protein",
-                                    "load_local", "remove_structure", "clear_scene"},
+                                    "load_local", "remove_structure", "clear_scene",
+                                    "set_active_structure"},
     "chain chains residue residues composition ligand": {
         "describe_structure", "summarize_chains", "list_residues", "list_structures"},
     "selection residues near within": {"select_within", "select_by_bfactor", "nearby_residues"},
@@ -146,7 +147,8 @@ MEMORY_TOPICS = {
     "preparation prepared simulation amber gromacs rosetta qm oniom ligand parameters": {
         "inspect_preparation", "prepare_structure", "parameterize_ligand", "setup_amber",
         "setup_gromacs", "setup_rosetta_docking", "setup_qm", "setup_oniom"},
-    "membrane": {"orient_membrane", "build_membrane", "membrane_status"},
+    "membrane": {"orient_membrane", "build_membrane", "membrane_status",
+                 "cancel_membrane_build"},
     "job jobs run md trajectory minimization rmsd rmsf stayed": {
         "run_simulation", "analyze_trajectory"},
     "image render figure": {"render_image"},
@@ -159,7 +161,9 @@ MEMORY_SKIP = {"ask_user", "recall", "list_more_tools", "select", "highlight", "
                "show_all", "hide", "hide_all", "color", "set_transparency", "zoom", "set_background",
                "add_label", "clear_labels", "list_labels", "clear_superposition",
                "download_foldseek_database", "undo_last", "job_status", "cancel_job",
-               "run_recipe"}
+               "run_recipe",
+               # Scene bookkeeping the Scene block already spells out.
+               "set_active_structure", "show_structure", "clear_measurements"}
 
 MEMORY_LINES = 12          # remembered results shown in the Scene block
 MEMORY_LINE_CHARS = 220    # per line; `recall` has the rest
@@ -227,6 +231,40 @@ def _memory_block() -> str:
             if len(old) > len(shown) else "")
     return ("Remembered results of earlier requests (tool output, with the call that "
             "produced it; `recall` gives the full result):" + more + "\n" + "\n".join(lines))
+
+
+def request_files(request_no=None, limit: int = 12) -> list:
+    """
+    Files this session wrote, newest first, as (path, tool) pairs.
+
+    The panels each had their own download button; a request answered in the
+    chat wrote the same files and said only where they were on disk, which is
+    no use to a browser on another machine. Every write is already recorded
+    as a fact with its ToolResult.files, so the front ends read them from
+    here rather than each guessing at output directories.
+
+    Args:
+        request_no: Only files written by that request. None for the session.
+        limit     : Most pairs to return.
+
+    Returns:
+        [(path, tool), ...] for files that still exist, newest first.
+    """
+    out, seen = [], set()
+    for f in reversed(state.get("facts", [])):
+        if request_no is not None and f["request"] != request_no:
+            continue
+        for path in f.get("files", []):
+            try:
+                if not path or path in seen or not Path(path).is_file():
+                    continue
+            except OSError:
+                continue
+            seen.add(path)
+            out.append((path, f["tool"]))
+            if len(out) >= limit:
+                return out
+    return out
 
 
 def tool_recall(topic: str = "", limit: int = 5) -> ToolResult:

@@ -66,6 +66,11 @@ SPECIALISTS = {
                   "show_all", "color", "set_transparency", "highlight", "zoom",
                   "set_background", "render_image", "add_label", "clear_labels", "list_labels",
                   "clear_scene", "remove_structure", "undo_last"},
+        # show_structure / set_active_structure / clear_measurements are deliberately
+        # NOT owned here: adding them pushed the analysis+viz specialist from 11 to 12
+        # schemas and flipped plan-crambin-six (the coordinator stopped quoting the
+        # measured distance). They stay reachable through the single agent and
+        # TOOL_GROUPS routing.
         "rules": ["A", "B", "0", "1", "1a", "2", "3", "4", "4a", "5", "5a", "6", "6a", "7",
                   "8a"],
     },
@@ -93,7 +98,8 @@ SPECIALISTS = {
                   "remove_solvent", "parameterize_ligand", "setup_amber", "setup_gromacs",
                   "setup_rosetta_docking", "setup_qm", "setup_oniom", "run_simulation",
                   "job_status", "cancel_job", "analyze_trajectory", "orient_membrane",
-                  "build_membrane", "membrane_status", "dock_ligand"},
+                  "build_membrane", "membrane_status", "cancel_membrane_build",
+                  "dock_ligand"},
         "rules": ["A", "B", "0a7", "0a8", "0d2", "0e", "0e2", "0e3", "1", "2"],
     },
     "sequence": {

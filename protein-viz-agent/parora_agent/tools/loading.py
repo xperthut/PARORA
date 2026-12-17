@@ -232,6 +232,154 @@ def tool_load_local(filepath: str, replace: bool = True) -> ToolResult:
     return _ok(f"Added local file {p.name} to the scene.{note}", {"loaded": p.stem})
 
 
+def tool_set_active_structure(target: str) -> ToolResult:
+    """
+    Point the analysis and selection tools at one of the loaded structures.
+
+    With more than one structure in the scene, "the active one" is what an
+    unqualified request applies to. The viewer's own structure pen does this
+    too (apply_viewer_event, "set_active"); this is the same change asked for
+    in words.
+
+    Args:
+        target: PDB id, label or sid of the structure to make active.
+
+    Returns:
+        Confirmation string, or an error if no such structure is loaded.
+    """
+    s = find_structure(target)
+    if not s:
+        return _fail(f"No structure called '{target}' is loaded. Loaded: "
+                     + (", ".join(x["pdb_id"] for x in structures()) or "none") + ".")
+    if s["sid"] == state.active_sid:
+        return _ok(f"{s['pdb_id']} is already the active structure.",
+                   {"active": s["pdb_id"], "already": True})
+    was = active_structure()
+    state.active_sid = s["sid"]
+    _sync_active()
+    return _ok(f"{s['pdb_id']} is now the active structure"
+               + (f" (was {was['pdb_id']})" if was else "")
+               + " — selections and analysis apply to it.",
+               {"active": s["pdb_id"], "was": was["pdb_id"] if was else None})
+
+
+def tool_show_structure(target: str = "", visible: bool = True) -> ToolResult:
+    """
+    Draw or stop drawing a whole loaded structure, without unloading it.
+
+    Different from `hide`, which drops the representations of a *selection*:
+    this flips one structure's own visibility flag, so everything it draws
+    goes away together and comes back unchanged. That is what comparing two
+    structures needs — look at one, then the other, with the layers and the
+    superposition still set up.
+
+    Args:
+        target : PDB id, label or sid. "all" for every loaded structure.
+        visible: True to draw it, False to hide it.
+
+    Returns:
+        Confirmation string, or an error if no such structure is loaded.
+    """
+    want = bool(visible)
+    if (target or "").strip().lower() in ("", "all"):
+        hits = structures()
+        if not hits:
+            return _fail(NO_STRUCTURE)
+    else:
+        s = find_structure(target)
+        if not s:
+            return _fail(f"No structure called '{target}' is loaded. Loaded: "
+                         + (", ".join(x["pdb_id"] for x in structures()) or "none") + ".")
+        hits = [s]
+    changed = [x["pdb_id"] for x in hits if x.get("visible", True) != want]
+    for x in hits:
+        x["visible"] = want
+    word = "Showing" if want else "Hid"
+    if not changed:
+        return _ok(f"{', '.join(x['pdb_id'] for x in hits)} "
+                   f"{'is already drawn' if want else 'is already hidden'}.",
+                   {"visible": want, "changed": []})
+    drawn = [x["pdb_id"] for x in structures() if x.get("visible", True)]
+    return _ok(f"{word} {', '.join(changed)}. Drawn now: {', '.join(drawn) or 'nothing'}. "
+               f"Nothing was unloaded.",
+               {"visible": want, "changed": changed, "drawn": drawn})
+
+
+def tool_clear_measurements(kind: str = "all") -> ToolResult:
+    """
+    Remove the dashed measurement and interaction lines from the viewer.
+
+    Both kinds of line are stored, not drawn once, so they stay on every
+    later view until something takes them off. The structures, selections
+    and representation layers are untouched.
+
+    Args:
+        kind: "measurements" for distances, angles and dihedrals,
+              "interactions" for the interaction lines, "all" for both.
+
+    Returns:
+        Confirmation string.
+    """
+    k = (kind or "all").strip().lower()
+    if k.startswith(("dist", "measure", "angle", "dihedral", "torsion")):
+        k = "measurements"
+    elif k.startswith(("inter", "bond", "contact", "salt", "hbond", "hydrogen")):
+        k = "interactions"
+    elif k not in ("measurements", "interactions"):
+        k = "all"
+    gone = {}
+    if k in ("measurements", "all"):
+        gone["measurements"] = len(state.measurements)
+        state.measurements = []
+    if k in ("interactions", "all"):
+        gone["interactions"] = len(state.interactions)
+        state.interactions = []
+        state.interaction_msg = None
+    total = sum(gone.values())
+    if not total:
+        return _ok("There are no " + " or ".join(gone) + " lines on the scene to remove.",
+                   {"removed": gone})
+    parts = [f"{n} {name[:-1] if n == 1 else name} line" + ("" if n == 1 else "s")
+             for name, n in gone.items() if n]
+    return _ok("Removed " + " and ".join(parts) + ". The structure itself is unchanged.",
+               {"removed": gone})
+
+
+def register_uploaded_structure(filename: str, data: bytes,
+                                replace: bool = False) -> ToolResult:
+    """
+    Take a structure file uploaded from a browser into the scene.
+
+    Not an LLM tool: the bytes come from the front end (Streamlit's uploader,
+    the server's /api/upload), never from a model. The file is written into
+    structures/ under a sanitised name so the viewer and every later tool can
+    reach it by path like any downloaded entry.
+
+    Args:
+        filename: The name the browser sent. Only its stem and suffix are used.
+        data    : The file's bytes.
+        replace : True to make it the only structure in the scene.
+
+    Returns:
+        A ToolResult naming the label it was loaded as.
+    """
+    name = Path(filename or "").name
+    stem = re.sub(r"[^A-Za-z0-9_.-]", "_", Path(name).stem)[:40] or "upload"
+    suffix = Path(name).suffix.lower()
+    if suffix not in (".pdb", ".ent", ".cif", ".mmcif"):
+        return _fail(f"'{name}' is not a .pdb, .ent or .cif file.")
+    if not data:
+        return _fail(f"'{name}' is empty.")
+    dest = STRUCTURES_DIR / f"{stem}{suffix}"
+    dest.write_bytes(data)
+    if find_structure(stem) and not replace:
+        entry = find_structure(stem)
+        entry["path"] = str(dest)
+        return _ok(f"Replaced the contents of {stem} with the uploaded file.",
+                   {"loaded": stem}, files=[str(dest)])
+    return tool_load_local(str(dest), replace=replace)
+
+
 def tool_remove_structure(target: str) -> ToolResult:
     """
     Remove one structure from the scene, along with its representation layers.

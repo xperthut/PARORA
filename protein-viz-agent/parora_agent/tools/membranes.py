@@ -251,4 +251,32 @@ def tool_membrane_status() -> ToolResult:
                f"(the viewer copy leaves the water out).", data, files=[job["output"]])
 
 
+def tool_cancel_membrane_build() -> ToolResult:
+    """
+    Stop a running PACKMOL-Memgen build and everything it spawned.
+
+    The packing runs for minutes to hours in its own process group, so a
+    build started on the wrong structure or the wrong composition otherwise
+    holds a core until it finishes. Its files stay on disk.
+
+    Returns:
+        Confirmation string, or an error if there is nothing to cancel.
+    """
+    job = state.membrane_job
+    if not job:
+        return _fail("No membrane build has been started in this session.")
+    mem.poll(job)
+    if job["status"] not in ("running", "queued"):
+        return _fail(f"The membrane build for {job['label']} is already "
+                     f"{job['status']}; nothing to cancel.",
+                     {"pdb_id": job["label"], "status": job["status"]},
+                     hints=["membrane_status"])
+    mem.cancel(job)
+    minutes = job.get("elapsed", 0) / 60
+    return _ok(f"Cancelled the membrane build for {job['label']} after "
+               f"{minutes:.1f} minutes. Its files stay in {Path(job['output']).parent}.",
+               {"pdb_id": job["label"], "status": job["status"],
+                "minutes": round(minutes, 1)})
+
+
 __all__ = [n for n in list(globals()) if not n.startswith("__")]

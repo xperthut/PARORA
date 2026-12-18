@@ -470,10 +470,25 @@ def tool_load_protein(name: str, organism: str = "human", prefer: str = "balance
                    f"{note}",
                    {"accession": prof["accession"], "loaded": label, "alphafold": True},
                    files=[dest])
-    best = pacc.rank_structures(rows, prefer)[0]
-    msg = tool_add_structure(best["pdb_id"])
-    if not msg.ok:
-        return msg
+    # The top-ranked entry is not always loadable: RCSB serves no PDB-format file
+    # for mmCIF-only entries, and the rank is computed from metadata that does not
+    # say so. Walk down the ranking rather than failing on the first one, since the
+    # user asked for the protein, not for that entry.
+    ranked = pacc.rank_structures(rows, prefer)
+    best, msg, skipped = None, None, []
+    for cand in ranked[:5]:
+        msg = tool_add_structure(cand["pdb_id"])
+        if msg.ok:
+            best = cand
+            break
+        skipped.append(cand["pdb_id"])
+    if best is None:
+        return _fail(f"None of the top {len(skipped)} structures of "
+                     f"{prof['protein_name']} ({prof['accession']}) could be loaded "
+                     f"({', '.join(skipped)}). The last error was: {msg}",
+                     {"accession": prof["accession"], "skipped": skipped})
+    skipped_note = (f" {', '.join(skipped)} ranked higher but could not be loaded."
+                    if skipped else "")
     res = f"{best['resolution']:.2f} Å" if best["resolution"] is not None else "no resolution"
     # Say which chain is the protein asked for, and what else is in the file —
     # the top-ranked entry is often a complex, and its chain A is not
@@ -504,12 +519,14 @@ def tool_load_protein(name: str, organism: str = "human", prefer: str = "balance
                f"{prof['protein_name']} ({prof['accession']}): {best['method']}, {res}"
                + (f", {best['title']}" if best["title"] else "") + "."
                + where
+               + skipped_note
                + f" {len(rows)} structures of this protein are loadable in total "
                  "(protein_structures lists them).",
                {"accession": prof["accession"], "loaded": best["pdb_id"],
                 "method": best["method"], "resolution": best["resolution"],
                 "protein_chains": [c["chain"] for c in ours],
                 "chains": {c["chain"]: c["molecule"] for c in chains},
+                "skipped": skipped,
                 "loadable": len(rows)},
                files=msg.files)
 

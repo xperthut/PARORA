@@ -292,8 +292,14 @@ def _critic_check(request: str, draft: str, ran: list, plan: dict | None) -> dic
                                if re.search(pat, part.lower())))
         if tool not in routed or tool in tools:
             tool = ""
-        # A missing part must be something the user said, not a new task.
-        if not w or sum(x in req_words for x in w) < 0.5 * len(w):
+        # A missing part must be something the user said, not a new task. The
+        # word test cannot see a part of nothing but stop words: _words("tell me
+        # what it does") is [], so "load the human insulin receptor and tell me
+        # what it does" had its one real question dropped here and the reply
+        # described the structure instead of the protein's function. A part
+        # quoted straight out of the request is something the user said.
+        said = part.lower() in request.lower()
+        if not said and (not w or sum(x in req_words for x in w) < 0.5 * len(w)):
             dropped.append(f"part: {part}")
         elif _declined(part, draft):
             dropped.append(f"declined: {part}")

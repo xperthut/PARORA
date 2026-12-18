@@ -35,6 +35,16 @@ def download_pdb(pdb_id: str):
         return dest, None
     try:
         r = requests.get(f"https://files.rcsb.org/download/{pdb_id}.pdb", timeout=30)
+        # A 404 here is not a network problem: RCSB serves no PDB-format file for
+        # entries that are too large for the format or were deposited mmCIF-only
+        # (9SA8, the top insulin-receptor hit, is one). Everything downstream —
+        # prepare.py, sequence_utils.py, structure_report.py — reads PDB records by
+        # column, so there is nothing to fall back to within the entry; say so
+        # plainly instead of reporting an HTTP error, and let the caller move to
+        # the next candidate.
+        if r.status_code == 404:
+            return None, (f"{pdb_id} has no PDB-format file at RCSB — the entry is "
+                          f"mmCIF-only (usually too large for the PDB format).")
         r.raise_for_status()
         dest.write_bytes(r.content)
         return dest, None

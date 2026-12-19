@@ -560,6 +560,7 @@ def _agent_turns(user_prompt: str, status, plan: dict | None, pending: dict | No
     zoom_nudged = False                    # One retry for a zoom request with no zoom call
     critic_state = "todo"                  # S7 self-check: todo → repairing → done
     critic_first = ("", {})                # The draft and findings that led to a repair
+    forced_calls: list = []                # Tool calls the next turn runs without asking the model
     user_chains = {c.upper() for c in re.findall(r"\bchain\s+([A-Za-z0-9])\b", user_prompt, re.I)}
 
     # A recipe spliced in by run_recipe raises MAX_TURNS mid-request (S15).
@@ -571,8 +572,10 @@ def _agent_turns(user_prompt: str, status, plan: dict | None, pending: dict | No
             "Thinking…" if turn == 0 else f"Thinking about next step (turn {turn + 1})…",
         )
         _offer_named()
+        forced, forced_calls = forced_calls, []
         try:
-            response = ollama_client.chat(
+            response = {"message": {"role": "assistant", "content": "",
+                                    "tool_calls": forced}} if forced else ollama_client.chat(
                 model=model,
                 messages=messages,
                 tools=active_tools,
@@ -722,7 +725,7 @@ def _agent_turns(user_prompt: str, status, plan: dict | None, pending: dict | No
                 return _clean_reply(final_text) or ("Done: " + "; ".join(summary_parts))
             # S7: self-check the draft — once, and once more after a repair.
             critic_note = ""
-            if critic_state in ("todo", "repairing") and _critic_wanted(ran):
+            if critic_state in ("todo", "repairing") and _critic_wanted(ran, user_prompt):
                 _progress(status, "Self-checking the answer…")
                 found = _critic_check(user_prompt, final_text, ran, plan)
                 state.agent_critic.append(
@@ -733,6 +736,16 @@ def _agent_turns(user_prompt: str, status, plan: dict | None, pending: dict | No
                     _log("↻ Self-check found problems — one repair round")
                     messages.append({"role": "assistant", "content": final_text})
                     messages.append({"role": "user", "content": _critic_repair_note(found)})
+                    # "Load X and what does it do?": the profile load_protein
+                    # just set answers it, so run protein_function here rather
+                    # than hope the repair calls it — qwen2.5:14b wrote the
+                    # same structure-only reply again with the tool offered.
+                    if (any(u.get("tool") == "protein_function" for u in found["unanswered"])
+                            and any(n == "load_protein" and r.ok for n, r in ran)
+                            and not any(n == "protein_function" for n, _ in ran)):
+                        forced_calls = [{"function": {"name": "protein_function",
+                                                      "arguments": {}}}]
+                        _log("🧐 Self-check: running protein_function for the loaded protein")
                     continue
                 # A repair that fixed nothing can still break things — one cut
                 # 11 ligand contacts to 4. Then the first draft stands, noted.

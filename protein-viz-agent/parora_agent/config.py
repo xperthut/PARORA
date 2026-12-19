@@ -30,7 +30,7 @@ import requests
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import httpx
-from ollama import Client
+from ollama import Client, ResponseError
 from analysis_tools import (
     summarize_chains_from_universe,
     list_residues_from_universe,
@@ -209,6 +209,36 @@ class _FallbackClient:
         return getattr(self.primary, name)
 
 
+class _RetryClient:
+    """
+    Sends a call again, unchanged, when Ollama aborted the reply as a token
+    loop ("prediction aborted, token repeat limit reached", HTTP 500). At
+    temperature 0 qwen2.5:14b now and then repeats one token until the server
+    stops it; the same request sent again usually completes (recipe-overview
+    failed this way once in the 212-case run of 20261217-234924 and passed 3/3
+    alone). Only this error is retried, and the retry is the identical request,
+    so model input for every other call stays byte-identical. `retries` counts
+    them.
+    """
+    TRIES = 2
+
+    def __init__(self, inner):
+        self.inner, self.retries = inner, 0
+
+    def chat(self, *a, **kw):
+        for attempt in range(self.TRIES):
+            try:
+                return self.inner.chat(*a, **kw)
+            except ResponseError as e:
+                if "repeat limit" not in str(e) or attempt == self.TRIES - 1:
+                    raise
+                self.retries += 1
+                log.warning("Ollama aborted a token loop (%s) — sending the call again", e)
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+
 def _ollama_client(cfg: dict):
     # Per-call time limit (httpx read timeout): a stuck call fails as an
     # "Ollama error" reply instead of holding the request for an hour. Connecting
@@ -218,9 +248,9 @@ def _ollama_client(cfg: dict):
     primary = Client(host=cfg["ollama_host"], timeout=timeout)
     fb = cfg.get("fallback_host") or ""
     if not fb or fb.rstrip("/") == cfg["ollama_host"].rstrip("/"):
-        return primary
-    return _FallbackClient(primary, Client(host=fb, timeout=timeout),
-                           (cfg["ollama_host"], fb))
+        return _RetryClient(primary)
+    return _RetryClient(_FallbackClient(primary, Client(host=fb, timeout=timeout),
+                                        (cfg["ollama_host"], fb)))
 
 
 OLLAMA_OPTIONS = _ollama_options(_CFG)

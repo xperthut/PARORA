@@ -204,11 +204,35 @@ def _declined(part: str, draft: str) -> bool:
                for sent in re.split(r"(?<=[.!?])\s+|\n+", draft))
 
 
-def _critic_wanted(ran: list) -> bool:
+# "What does it do / what is it for" about the protein itself: protein_function
+# is the only tool that answers it. The critic model misses this part when the
+# draft describes the loaded structure ("load human myoglobin and what does it
+# do?" → "3RGK has been loaded, X-ray, 1.65 Å" checked clean), and a request
+# whose other tools were all view changes was never checked at all ("color it
+# by chain, then tell me what it does").
+_FUNCTION_ASK = re.compile(
+    r"\bwhat (does|do) (it|this|that|they|this protein|the protein) do\b|"
+    r"\bwhat (it|they) do(es)?\b|"
+    r"\bwhat (is|are) (it|this|that|they)( \w+){0,2} for\b", re.I)
+
+
+def _function_unasked(request: str, ran: list) -> str:
+    """The request's 'what does it do' part when protein_function has not run, else ''."""
+    m = _FUNCTION_ASK.search(request or "")
+    if not m or any(n == "protein_function" for n, _ in ran):
+        return ""
+    return m.group(0)
+
+
+def _critic_wanted(ran: list, request: str = "") -> bool:
     """Self-check only replies built on tool results beyond view changes."""
     if not CRITIC:
         return False
     worked = [n for n, r in ran if n not in MEMORY_SKIP]
+    # A view-only turn is still checked when it left the protein's function
+    # unasked: nothing else catches that part.
+    if ran and not worked and _function_unasked(request, ran):
+        return True
     # A pocket-only request gets fpocket's own report as the reply (P12).
     return bool(worked) and not all(n == "find_pockets" for n in worked)
 
@@ -305,6 +329,16 @@ def _critic_check(request: str, draft: str, ran: list, plan: dict | None) -> dic
             dropped.append(f"declined: {part}")
         else:
             unanswered.append({"part": part, "tool": tool})
+    # Backstop for the protein's function (see _FUNCTION_ASK): the critic model
+    # either missed the part or flagged it with no tool to run.
+    ask = _function_unasked(request, ran)
+    if ask and not _declined(ask, draft):
+        same = [u for u in unanswered if ask.lower() in u["part"].lower()
+                or u["part"].lower().rstrip("?. ") in ask.lower()]
+        if same:
+            same[0]["tool"] = "protein_function"
+        else:
+            unanswered.insert(0, {"part": ask, "tool": "protein_function"})
     claims = {}
     for kind in ("unsupported", "overclaims"):
         kept = []

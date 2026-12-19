@@ -33,7 +33,8 @@ from parora_agent.prompt import *  # noqa: F401,F403
 TOOL_GROUPS = {
     "lookup":   (r"protein|uniprot|gene|structures for|structures of|entries|"
                  r"depositions|search|look up|homolog|species|isoform|function|\brole\b|"
-                 r"what does .{0,40}\bdo\b|what (it|they) does?\b",
+                 r"what does .{0,40}\bdo\b|what (it|they) does?\b|"
+                 r"what (is|are) (it|this|that|they)( \w+){0,2} for\b",
                  {"find_protein", "protein_structures", "load_protein", "protein_function"}),
     "load":     (r"\bload|fetch|download|open|add\b|remove structure|unload|clear|reset|"
                  r"start over|upload|local file",

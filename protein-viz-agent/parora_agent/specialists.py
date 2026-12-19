@@ -460,7 +460,7 @@ def _coordinate(user_prompt: str, status, plan: dict, segments: list, *, pending
     # unanswered part back to a specialist re-ran prepare_structure and
     # setup_gromacs for a GROMACS step that had worked — cost, no gain.)
     critic_note = ""
-    if _critic_wanted(ran):
+    if _critic_wanted(ran, user_prompt):
         _progress(status, "Self-checking the answer…")
         found = _critic_check(user_prompt, final_text, ran, plan)
         state.agent_critic.append({"round": 1, **found})

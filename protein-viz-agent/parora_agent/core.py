@@ -68,7 +68,7 @@ def configure(entry_point: str = "app") -> None:
     cfg.configure(entry_point)          # rebinds config's own globals
     me = sys.modules[__name__]
     for k in ("_CFG", "OLLAMA_HOST", "MODEL", "OLLAMA_OPTIONS",
-              "KEEP_ALIVE", "THINK", "ollama_client", "REQUEST_TIMEOUT"):
+              "KEEP_ALIVE", "THINK", "ollama_client", "REQUEST_TIMEOUT", "ENTRY_POINT"):
         setattr(me, k, getattr(cfg, k))
 
 

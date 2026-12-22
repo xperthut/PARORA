@@ -23,6 +23,7 @@ import logging
 import math
 import re
 import shutil
+import sys
 import threading
 import time
 import uuid
@@ -152,13 +153,27 @@ import membrane as mem
 import Protein_accession as pacc
 
 from parora_logging import setup_logging
+import parora_logging as _plog
 from parora_config import get_config
 from rag_grounding import DocRanker, all_examples, format_grounding
 
 log = setup_logging("app")
 
 
+def _session_id_lookup():
+    """This session's id, for the session tag on log lines outside a turn (S22).
+    Only where a session is in scope: a bound FastAPI session or a live
+    Streamlit script run — never st.session_state from a stray thread."""
+    if rt._bound.get() is None and not rt.in_streamlit():
+        return None
+    return state.get("session_id")
+
+
+_plog.set_session_lookup(_session_id_lookup)
+
+
 # ── Model + Ollama host: driven by config.yaml, env vars still win ────────────
+ENTRY_POINT = "app"             # which config.yaml entry point (configure())
 _CFG = get_config("app")
 OLLAMA_HOST = _CFG["ollama_host"]
 MODEL = _CFG["model"]
@@ -195,14 +210,17 @@ class _FallbackClient:
     def chat(self, *a, **kw):
         if time.time() < self._until:
             self.fallbacks += 1
+            self.last_host = self.hosts[1]
             return self.fallback.chat(*a, **kw)
         try:
+            self.last_host = self.hosts[0]
             return self.primary.chat(*a, **kw)
         except (ConnectionError, httpx.ConnectError, httpx.ConnectTimeout) as e:
             log.warning("Ollama at %s unreachable (%s) — using %s for %d s",
                         self.hosts[0], type(e).__name__, self.hosts[1], self.STICK)
             self._until = time.time() + self.STICK
             self.fallbacks += 1
+            self.last_host = self.hosts[1]
             return self.fallback.chat(*a, **kw)
 
     def __getattr__(self, name):
@@ -222,21 +240,75 @@ class _RetryClient:
     """
     TRIES = 2
 
-    def __init__(self, inner):
-        self.inner, self.retries = inner, 0
+    def __init__(self, inner, host: str = ""):
+        self.inner, self.retries, self.host = inner, 0, host
 
     def chat(self, *a, **kw):
-        for attempt in range(self.TRIES):
-            try:
-                return self.inner.chat(*a, **kw)
-            except ResponseError as e:
-                if "repeat limit" not in str(e) or attempt == self.TRIES - 1:
-                    raise
-                self.retries += 1
-                log.warning("Ollama aborted a token loop (%s) — sending the call again", e)
+        t0, tries = time.monotonic(), 0
+        try:
+            for attempt in range(self.TRIES):
+                tries = attempt + 1
+                try:
+                    resp = self.inner.chat(*a, **kw)
+                    _note_llm_call(self, kw, resp, t0, tries, None)
+                    return resp
+                except ResponseError as e:
+                    if "repeat limit" not in str(e) or attempt == self.TRIES - 1:
+                        raise
+                    self.retries += 1
+                    log.warning("Ollama aborted a token loop (%s) — sending the call again", e)
+        except Exception as e:
+            _note_llm_call(self, kw, None, t0, tries, e)
+            raise
 
     def __getattr__(self, name):
         return getattr(self.inner, name)
+
+
+def _llm_caller() -> str:
+    """Which part of the agent made a model call: the first agent module up the stack."""
+    f = sys._getframe(2)
+    while f is not None:
+        name = f.f_globals.get("__name__", "")
+        if name.startswith("parora_agent.") and name != "parora_agent.config":
+            return name.rsplit(".", 1)[-1]
+        f = f.f_back
+    return "?"
+
+
+def _note_llm_call(client, kw: dict, resp, t0: float, tries: int, err) -> None:
+    """S22: one model call's timing and token counts into the running turn's
+    record. Reads the response only; never touches what is sent. Never raises."""
+    if _plog.current_turn() is None:
+        return
+    try:
+        def get(k):
+            v = getattr(resp, k, None)
+            if v is None and isinstance(resp, dict):
+                v = resp.get(k)
+            return v
+
+        def ms(k):
+            v = get(k)
+            return round(v / 1e6) if isinstance(v, (int, float)) else None
+
+        entry = {"caller": _llm_caller(), "model": kw.get("model"),
+                 "host": getattr(client.inner, "last_host", None) or client.host,
+                 "ms": int((time.monotonic() - t0) * 1000), "tries": tries,
+                 "tools_offered": len(kw.get("tools") or []),
+                 "messages": len(kw.get("messages") or [])}
+        if resp is not None:
+            entry.update({"prompt_tokens": get("prompt_eval_count"),
+                          "eval_tokens": get("eval_count"),
+                          "load_ms": ms("load_duration"),
+                          "prompt_ms": ms("prompt_eval_duration"),
+                          "eval_ms": ms("eval_duration"),
+                          "done_reason": get("done_reason")})
+        if err is not None:
+            entry["error"] = f"{type(err).__name__}: {err}"[:500]
+        _plog.note_llm(entry)
+    except Exception:                                   # noqa: BLE001
+        pass
 
 
 def _ollama_client(cfg: dict):
@@ -248,9 +320,9 @@ def _ollama_client(cfg: dict):
     primary = Client(host=cfg["ollama_host"], timeout=timeout)
     fb = cfg.get("fallback_host") or ""
     if not fb or fb.rstrip("/") == cfg["ollama_host"].rstrip("/"):
-        return _RetryClient(primary)
+        return _RetryClient(primary, cfg["ollama_host"])
     return _RetryClient(_FallbackClient(primary, Client(host=fb, timeout=timeout),
-                                        (cfg["ollama_host"], fb)))
+                                        (cfg["ollama_host"], fb)), cfg["ollama_host"])
 
 
 OLLAMA_OPTIONS = _ollama_options(_CFG)
@@ -269,7 +341,8 @@ ollama_client = _ollama_client(_CFG)
 def configure(entry_point: str = "app") -> None:
     """Use config.yaml's settings for `entry_point` ("app", "app_lite", "server")."""
     global _CFG, OLLAMA_HOST, MODEL, OLLAMA_OPTIONS, KEEP_ALIVE, THINK, ollama_client, \
-        REQUEST_TIMEOUT
+        REQUEST_TIMEOUT, ENTRY_POINT
+    ENTRY_POINT = entry_point
     _CFG = get_config(entry_point)
     OLLAMA_HOST = _CFG["ollama_host"]
     MODEL = _CFG["model"]
@@ -390,6 +463,21 @@ def init_session() -> None:
     for k, v in defaults.items():
         if k not in state:
             state[k] = copy.deepcopy(v)
+    session_id()
+
+
+def session_id() -> str:
+    """
+    This session's id (S22): 8 hex characters, made on first use. It tags
+    every parora.log line ("<id>#<turn>") and every turn record, so a prose
+    line can be tied to its turn. Not the FastAPI cookie (that is a
+    credential and is never logged), and not kept with a project — a
+    reopened project is a new session's work.
+    """
+    sid = state.get("session_id")
+    if not sid:
+        sid = state["session_id"] = uuid.uuid4().hex[:8]
+    return sid
 
 
 __all__ = [n for n in list(globals()) if not n.startswith("__")]

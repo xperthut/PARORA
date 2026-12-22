@@ -41,6 +41,9 @@ def _trace(event: dict) -> None:
     if state.get("_specialist"):          # S18: which specialist made the call
         event = {**event, "agent": state.get("_specialist")}
     state.setdefault("agent_trace", []).append(event)
+    # S22: the turn record keeps every call of the turn — agent_trace is reset
+    # per request, and one research turn runs several.
+    _plog.note_call(event)
 
 
 def _progress(status, msg: str) -> None:

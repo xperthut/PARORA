@@ -2996,6 +2996,9 @@ with left:
         st.rerun()
 
     with st.expander("🔍 Agent Debug Logs", expanded=False):
+        # S22: the id to look this session up by afterwards (evals/turns.py).
+        st.caption(f"Session `{session_id()}` — "
+                   f"`python evals/turns.py --session {session_id()}`")
         for log in st.session_state.debug_logs[-30:]:   # Show only the most recent 30 entries
             st.write(log)
         if not st.session_state.debug_logs:

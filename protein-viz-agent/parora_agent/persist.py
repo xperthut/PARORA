@@ -510,12 +510,126 @@ def _append_provenance(user_prompt: str, reply: str) -> None:
            "typed": user_prompt, "as_run": state.get("current_request") or user_prompt,
            "structure": state.get("pdb_id"), "model": MODEL,
            "plan": state.get("agent_plan"), "calls": calls, "reply": reply}
+    # S22: which turn of which session this was — logs/turns/<date>.jsonl has
+    # that turn's full record (timing, model calls, tokens, errors, log lines).
+    turn = _plog.current_turn()
+    if turn is not None:
+        rec.update({"session": turn.session, "turn": turn.tag, "entry": ENTRY_POINT,
+                    "host": OLLAMA_HOST, "ms_so_far": turn.ms()})
     try:
         line = json.dumps(rec, ensure_ascii=False, default=str)
         with open(_project_dir(proj["slug"]) / "provenance.jsonl", "a", encoding="utf-8") as fh:
             fh.write(line + "\n")
     except OSError as e:
         log.warning("Provenance not written: %s", e)
+
+
+# ── S22: one structured record per chat turn ─────────────────────────────────
+# run_agent opens a turn (parora_logging.TurnCapture) and closes it here, in
+# a finally: whatever happened — a reply, a project command, an exception —
+# one JSON line lands in logs/turns/<date>.jsonl. The capture already holds
+# the turn's log lines, logged tracebacks (a tool that raised), model calls
+# with tokens, and every tool-call decision; this adds what state knows at
+# the end. Nothing here is read back into model input.
+
+def _turn_begin() -> "_plog.TurnCapture":
+    sid = session_id()
+    seq = state.get("_turn_seq", 0) + 1
+    state["_turn_seq"] = seq
+    turn = _plog.TurnCapture(sid, seq)
+    turn.request_before = state.get("request_no", 0)
+    return turn
+
+
+def _plain(v, limit: int = None):
+    v = json.loads(json.dumps(v, default=str))
+    if limit and isinstance(v, str):
+        return v[:limit]
+    return v
+
+
+def _turn_record(turn, user_prompt: str, reply, err) -> dict:
+    """The turn as one JSON-safe dict (see _turn_begin)."""
+    ended = time.time()
+    tool_tb = {}
+    for e in turn.errors:                    # _dispatch_tool: "Tool 'x' raised ..."
+        m = re.match(r"Tool '([\w-]+)' raised", e.get("message", ""))
+        if m:
+            tool_tb.setdefault(m.group(1), []).append(e["traceback"])
+    calls, gates, recoveries = [], [], []
+    for c in turn.calls:
+        row = {k: c.get(k) for k in ("turn", "tool", "args", "status", "ok", "failed", "ms",
+                                     "parallel", "agent", "files")}
+        row["summary"] = str(c.get("result") or "")[:800]
+        if c.get("recovery"):
+            row["recovery"] = c["recovery"]
+            recoveries.append({"tool": c.get("tool"), "recovery": c["recovery"]})
+        if c.get("failed") and tool_tb.get(c.get("tool")) and \
+                str(c.get("result", "")).startswith("Tool error:"):
+            row["traceback"] = tool_tb[c["tool"]].pop(0)
+        if c.get("status") != "ran":
+            gates.append({"tool": c.get("tool"), "status": c.get("status"),
+                          "why": str(c.get("result") or "")[:400]})
+        calls.append(row)
+    llm = turn.llm
+    llm_ms = sum(x.get("ms") or 0 for x in llm)
+    tool_ms = int(sum(c.get("ms") or 0 for c in turn.calls
+                      if c.get("status") == "ran" and not c.get("parallel")))
+    # Parallel calls overlap: count each batch once, by its slowest call.
+    batches = {}
+    for c in turn.calls:
+        if c.get("status") == "ran" and c.get("parallel"):
+            k = (c.get("turn"), c.get("agent"))
+            batches[k] = max(batches.get(k, 0), c.get("ms") or 0)
+    tool_ms += int(sum(batches.values()))
+    wall_ms = int((ended - turn.t0) * 1000)
+    proj = state.get("project") or {}
+    res = state.get("research") if isinstance(state.get("research"), dict) else None
+    req_after = state.get("request_no", 0)
+    # A turn that ran no request (a project command, a crash before the loop)
+    # must not show the previous turn's plan, self-check or rewritten prompt.
+    ran = req_after > turn.request_before
+    rec = {
+        "v": 1, "turn": turn.tag, "session": turn.session, "seq": turn.seq,
+        "at": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(turn.t0)),
+        "ended": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(ended)),
+        "entry": ENTRY_POINT, "model": MODEL, "host": OLLAMA_HOST,
+        "project": proj.get("slug"), "project_name": proj.get("name"),
+        "requests": list(range(turn.request_before + 1, req_after + 1)),
+        "prompt": user_prompt,
+        "as_run": (state.get("current_request") if ran else None) or user_prompt,
+        "structure": state.get("pdb_id"),
+        "plan": _plain(state.get("agent_plan")) if ran else None,
+        "research": ({k: _plain(res.get(k)) for k in ("goal", "title", "phase", "done")}
+                     | {"phases": len(res.get("phases") or [])}) if res else None,
+        "calls": calls, "gates": gates, "recoveries": recoveries,
+        "specialists": sorted({c["agent"] for c in calls if c.get("agent")}),
+        "critic": _plain(state.get("agent_critic") or []) if ran else [],
+        "reply": reply,
+        "timing": {"wall_ms": wall_ms, "llm_ms": llm_ms, "tool_ms": tool_ms,
+                   "other_ms": max(0, wall_ms - llm_ms - tool_ms)},
+        "llm": {"calls": len(llm),
+                "prompt_tokens": sum(x.get("prompt_tokens") or 0 for x in llm),
+                "eval_tokens": sum(x.get("eval_tokens") or 0 for x in llm),
+                "each": llm},
+        "errors": turn.errors,
+        "error": None,
+        "log": turn.events, "log_dropped": turn.dropped,
+    }
+    if err is not None:
+        import traceback as _tb
+        rec["error"] = {"type": type(err).__name__, "message": str(err)[:2000],
+                        "traceback": "".join(_tb.format_exception(type(err), err,
+                                                                  err.__traceback__))}
+    return rec
+
+
+def _turn_end(turn, user_prompt: str, reply, err) -> None:
+    """Write the turn's record. Never raises — logging must not break a turn."""
+    try:
+        _plog.write_turn_record(_turn_record(turn, user_prompt, reply, err))
+    except Exception as e:                              # noqa: BLE001
+        log.warning("Turn record failed: %s", e, exc_info=False)
 
 
 def _after_request(user_prompt: str, reply: str) -> None:

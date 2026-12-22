@@ -59,6 +59,9 @@ class _Session:
         self.seen = time.time()
         with rt.session(self.state):
             core.init_session()
+            # S22: the session id (not the cookie, which is a credential and is
+            # never logged) tags this browser's log lines and turn records.
+            log.info("New browser session %s", core.session_id())
 
 
 _sessions: dict = {}

@@ -32,14 +32,27 @@ def run_agent(user_prompt: str, status=None) -> str:
     for the request, and the finished panel's record is left in
     state.last_activity for the front end to keep with the reply. No status
     box (the eval harness) means no panel and nothing recorded.
+
+    S22: the whole call is one turn: its log lines carry "<session>#<turn>",
+    and one structured record of it (prompt, plan, every call with timing,
+    model calls and tokens, gates, recovery, errors with tracebacks, reply)
+    goes to logs/turns/<date>.jsonl — an exception included, then re-raised.
     """
     live = live_status(status)
     state.pop("last_activity", None)
+    turn = _turn_begin()
+    reply, err = None, None
     try:
-        return _run_agent_request(user_prompt, live)
+        with _plog.turn_scope(turn):
+            reply = _run_agent_request(user_prompt, live)
+        return reply
+    except BaseException as e:
+        err = e
+        raise
     finally:
         if isinstance(live, LiveStatus) and live is not status:
             state.last_activity = live.finish()
+        _turn_end(turn, user_prompt, reply, err)
 
 
 def _run_agent_request(user_prompt: str, status=None) -> str:

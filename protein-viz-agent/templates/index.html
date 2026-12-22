@@ -288,6 +288,24 @@
     .msg-row.user .bubble code { background: rgba(255,255,255,0.2); }
     .trace { font-size: 0.72rem; color: #64748b; margin-top: 6px; border-top: 1px dashed #e2e8f0;
              padding-top: 4px; white-space: pre-wrap; }
+    /* S21 live status panel — same layout as livestatus.render_html in app.py */
+    .pp { font-size: 0.78rem; line-height: 1.45; margin-top: 4px; }
+    .pp summary { cursor: pointer; font-weight: 600; color: #374151; }
+    .pp .pp-k { font-size: 0.68rem; text-transform: uppercase; letter-spacing: .05em;
+                color: #64748b; margin: .45rem 0 .1rem; }
+    .pp ul { list-style: none; padding: 0; margin: 0; }
+    .pp li { margin: .1rem 0; }
+    .pp .pp-row { display: flex; gap: .4rem; align-items: baseline; }
+    .pp .pp-ic { width: 1rem; flex: none; text-align: center; }
+    .pp .pp-tx { flex: 1; }
+    .pp .pp-t { flex: none; font-variant-numeric: tabular-nums; color: #64748b; font-size: .72rem; }
+    .pp .pp-sum { color: #475569; font-size: .72rem; margin-left: 1.4rem; }
+    .pp .pp-job { color: #650032; font-size: .72rem; margin-left: 1.4rem; }
+    .pp .pending { color: #94a3b8; }
+    .pp .current .pp-tx { font-weight: 600; }
+    .pp .failed .pp-tx { color: #b91c1c; }
+    .pp .pp-spin { display: inline-block; width: .65rem; height: .65rem; border: 2px solid #cbd5e1;
+                   border-top-color: #650032; border-radius: 50%; animation: spin .8s linear infinite; }
     .options { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
     .options button { text-align: left; background: #f8fafc; border: 1px solid #cbd5e1;
                       border-radius: 8px; padding: 4px 8px; font-size: 0.78rem; cursor: pointer; }
@@ -358,6 +376,80 @@
     msgs.scrollTop = msgs.scrollHeight;
     return b;
   }
+  // ── S21 live status panel ──────────────────────────────────────────────
+  // Draws the snapshot server.py streams as "live" events (LiveStatus in
+  // parora_agent/livestatus.py) — the same fields and layout app.py shows.
+  // Running clocks carry their start time and tick here; `skew` maps the
+  // server's clock onto this browser's.
+  let skew = 0;
+  const ICON = { done: "✓", failed: "✗", skipped: "–", pending: "☐", asked: "❔",
+                 held: "⏸", current: "▶" };
+  function fmt(s) {
+    s = Math.max(0, Math.floor(s));
+    return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+  }
+  function clock(t0, secs, live) {
+    return live ? `<span class="pp-t pp-tick" data-t0="${t0}">${fmt(secs)}</span>`
+                : `<span class="pp-t">${fmt(secs)}</span>`;
+  }
+  function checklist(title, items) {
+    return `<div class="pp-k">${title}</div><ul>` + items.map(it =>
+      `<li class="${it.state}"><div class="pp-row"><span class="pp-ic">${ICON[it.state] || "☐"}</span>` +
+      `<span class="pp-tx">${esc(it.text)}${it.note ? " — " + esc(it.note) : ""}</span></div></li>`
+    ).join("") + "</ul>";
+  }
+  function activityTitle(a) {
+    if (!a || !((a.steps || []).length || a.plan || a.phases)) return "";
+    const n = (a.steps || []).length, bad = (a.steps || []).filter(s => s.state === "failed").length;
+    return `🧭 What I did · ${n} step${n === 1 ? "" : "s"}` + (bad ? ` (${bad} failed)` : "") +
+           ` · ${fmt((a.now || 0) - (a.t0 || 0))}`;
+  }
+  function liveBody(a, live) {
+    const now = a.now;
+    let h = "";
+    if (a.phases) h += checklist("Research phases", a.phases);
+    if (a.plan) h += checklist("Plan", a.plan);
+    if ((a.steps || []).length) {
+      h += `<div class="pp-k">Steps</div><ul>`;
+      a.steps.forEach(s => {
+        const running = s.state === "running" && live;
+        const icon = running ? `<span class="pp-spin"></span>` : (ICON[s.state] || "•");
+        const secs = running ? now - s.t0 : (s.ms || 0) / 1000;
+        h += `<li class="${running ? "current" : s.state}"><div class="pp-row">` +
+             `<span class="pp-ic">${icon}</span><span class="pp-tx">${esc(s.text)}</span>` +
+             clock(s.t0, secs, running) + `</div>`;
+        if (s.summary) h += `<div class="pp-sum">${esc(s.summary)}</div>`;
+        if (s.job) h += `<div class="pp-job">⏱ Job ${esc(s.job)} runs in the background — ` +
+                        `ask “job status ${esc(s.job)}”.</div>`;
+        h += "</li>";
+      });
+      h += "</ul>";
+    }
+    return h;
+  }
+  // The panel while the request runs: open, header = what is happening now.
+  function livePanel(el, a) {
+    const open = el.querySelector("details") ? el.querySelector("details").open : true;
+    el.innerHTML = `<details class="pp"${open ? " open" : ""}><summary>` +
+      `<span class="pp-spin"></span> ${esc(a.label || "Working…")} ` +
+      clock(a.label_t0, a.now - a.label_t0, true) + `</summary>${liveBody(a, true)}</details>`;
+  }
+  // A finished run, kept under its reply, collapsed.
+  function addActivity(bubble, a) {
+    const title = activityTitle(a);
+    if (!title) return;
+    const d = document.createElement("details");
+    d.className = "pp";
+    d.innerHTML = `<summary>${esc(title)}</summary>${liveBody(a, false)}`;
+    bubble.appendChild(d);
+  }
+  setInterval(() => {
+    const now = Date.now() / 1000 - skew;
+    document.querySelectorAll(".pp-tick").forEach(el => {
+      el.textContent = fmt(now - parseFloat(el.dataset.t0));
+    });
+  }, 500);
+
   // A reply that wrote files: the agent only ever named their path on the
   // server, which is no use from another machine. /api/file serves them back
   // by token, and only files this session's own tool calls wrote.
@@ -409,6 +501,7 @@
     const bubble = addMsg("assistant", "<i>Working…</i>");
     const trace = document.createElement("div");
     trace.className = "trace";
+    const panel = document.createElement("div");
     let reply = null;
     try {
       const res = await fetch("/api/chat", {
@@ -433,6 +526,12 @@
             trace.textContent += (trace.textContent ? "\n" : "") + ev.text;
             if (!trace.parentNode) bubble.appendChild(trace);
           }
+          else if (ev.evt === "live") {
+            skew = Date.now() / 1000 - ev.now;
+            if (!panel.parentNode) { bubble.innerHTML = ""; bubble.appendChild(panel); }
+            livePanel(panel, ev);
+            msgs.scrollTop = msgs.scrollHeight;
+          }
           else if (ev.evt === "scene") reloadViewer(ev.key);
           else if (ev.evt === "toast") setBusy(true, ev.text);
           else if (ev.evt === "reply") reply = ev;
@@ -446,7 +545,7 @@
       const st = await (await fetch("/api/state")).json();
       msgs.innerHTML = "";
       let last = null;
-      (st.messages || []).forEach(m => { last = addMsg(m.role, md(m.content)); });
+      (st.messages || []).forEach(m => { last = addMsg(m.role, md(m.content)); addActivity(last, m.activity); });
       if (last) { showOptions(last, reply.options); addFiles(last, st.files); }
       reloadViewer(st.scene);
       setBusy(false);
@@ -454,6 +553,7 @@
       return;
     }
     bubble.innerHTML = md((reply && reply.text) || "(no reply)");
+    if (reply) addActivity(bubble, reply.activity);
     if (trace.textContent) bubble.appendChild(trace);
     if (reply) addFiles(bubble, reply.files);
     if (reply) { showOptions(bubble, reply.options); if ("scene" in reply) reloadViewer(reply.scene); }
@@ -528,7 +628,7 @@
   // A reload of the page keeps the session (cookie): replay its chat.
   fetch("/api/state").then(r => r.json()).then(s => {
     let lastBubble = null;
-    (s.messages || []).forEach(m => { lastBubble = addMsg(m.role, md(m.content)); });
+    (s.messages || []).forEach(m => { lastBubble = addMsg(m.role, md(m.content)); addActivity(lastBubble, m.activity); });
     // Which reply wrote which file is not kept per message, so the session's
     // files hang off the last one rather than being lost on a reload.
     if (lastBubble) addFiles(lastBubble, s.files);

@@ -27,7 +27,22 @@ def run_agent(user_prompt: str, status=None) -> str:
     a report") is handled without the model; a research goal, or an answer to
     a research plan, runs the S20 mode (research.py); anything else runs
     undoably and the project is saved after it (S17, persist.py).
+
+    S21: a front end's status box is wrapped in a LiveStatus (livestatus.py)
+    for the request, and the finished panel's record is left in
+    state.last_activity for the front end to keep with the reply. No status
+    box (the eval harness) means no panel and nothing recorded.
     """
+    live = live_status(status)
+    state.pop("last_activity", None)
+    try:
+        return _run_agent_request(user_prompt, live)
+    finally:
+        if isinstance(live, LiveStatus) and live is not status:
+            state.last_activity = live.finish()
+
+
+def _run_agent_request(user_prompt: str, status=None) -> str:
     reply = _project_command(user_prompt)
     if reply is not None:
         return reply
@@ -380,6 +395,8 @@ def _agent_turns(user_prompt: str, status, plan: dict | None, pending: dict | No
         plan_slot = status.empty() if (plan and status is not None) else None
 
     def _show_plan() -> None:
+        if _status_plan(status, shown_plan or plan):      # S21 live checklist
+            return
         if plan_slot is not None:
             plan_slot.markdown("**Plan**\n\n" + _render_plan(shown_plan or plan)
                                .replace("\n", "  \n"))
@@ -776,7 +793,7 @@ def _agent_turns(user_prompt: str, status, plan: dict | None, pending: dict | No
         # the end of the batch. Bookkeeping after a call stays in call order.
         pending: list[tuple] = []
 
-        def _finish_call(slot, name, args, sig, result, tool_ms):
+        def _finish_call(slot, name, args, sig, result, tool_ms, step=None):
             """Recover, record and remember one dispatched call (in call order)."""
             nonlocal show_rep_fired, plan, plan_slot, MAX_TURNS
             t0 = time.monotonic()
@@ -808,7 +825,9 @@ def _agent_turns(user_prompt: str, status, plan: dict | None, pending: dict | No
                 show_rep_fired = True
 
             level = logging.INFO if result.ok else logging.ERROR
-            if status is not None:
+            if isinstance(status, LiveStatus):           # S21
+                _step_end(status, step, name, result, elapsed_ms, recovery)
+            elif status is not None:
                 status.write(f"{'✓' if result.ok else '✗'} {name.replace('_', ' ')}")
             _log(f"🔧 {name}({args}) → {result}", level)
             if result.ok and name in WRITE_TOOLS:      # undone with the request (S9)
@@ -860,14 +879,16 @@ def _agent_turns(user_prompt: str, status, plan: dict | None, pending: dict | No
             batch = pending[:]
             pending.clear()
             names = [p[1].replace("_", " ") for p in batch]
-            _progress(status, f"Running {', '.join(names)}"
-                              + (" in parallel…" if len(batch) > 1 else "…"))
+            steps = [_step_start(status, p[1], p[2]) for p in batch]
+            if len(batch) > 1 or not isinstance(status, LiveStatus):
+                _progress(status, f"Running {', '.join(names)}"
+                                  + (" in parallel…" if len(batch) > 1 else "…"))
             if len(batch) > 1:
                 _log(f"⚡ Running {len(batch)} independent calls in parallel: "
                      f"{', '.join(p[1] for p in batch)}")
             outs = _run_parallel([(p[1], p[2]) for p in batch])
-            for (slot, name, args, sig), (result, ms) in zip(batch, outs):
-                _finish_call(slot, name, args, sig, result, ms)
+            for (slot, name, args, sig), (result, ms), step in zip(batch, outs, steps):
+                _finish_call(slot, name, args, sig, result, ms, step)
                 tool_results[slot]["parallel"] = len(batch)
 
         # Asking and acting in the same breath means the model is unsure what
@@ -1289,10 +1310,12 @@ def _agent_turns(user_prompt: str, status, plan: dict | None, pending: dict | No
                 tool_results.append(None)            # filled by _flush_parallel
                 pending.append((len(tool_results) - 1, name, dict(args), sig))
                 continue
-            _progress(status, f"Running {name.replace('_', ' ')}…")
+            if not isinstance(status, LiveStatus):        # S21: the step names itself
+                _progress(status, f"Running {name.replace('_', ' ')}…")
+            step = _step_start(status, name, args)
             t0 = time.monotonic()
             result = _dispatch_tool(name, args)
-            _finish_call(None, name, args, sig, result, (time.monotonic() - t0) * 1000)
+            _finish_call(None, name, args, sig, result, (time.monotonic() - t0) * 1000, step)
         _flush_parallel()
 
         # Every call above filled exactly one result, in call order.
@@ -1316,7 +1339,9 @@ def _agent_turns(user_prompt: str, status, plan: dict | None, pending: dict | No
             ask_clarification(question, options)
             state.write_hold = {"tools": sorted({h[0] for h in holds}),
                                            "request": state.current_request}
-            if status is not None:
+            if isinstance(status, LiveStatus):           # S21
+                status.held([h[0] for h in holds])
+            elif status is not None:
                 status.write("⏸ " + ", ".join(h[0].replace("_", " ") for h in holds)
                              + " — waiting for your Yes / No")
 

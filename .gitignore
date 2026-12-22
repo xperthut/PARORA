@@ -126,3 +126,4 @@ protein-viz-agent/projects/
 
 # S19 fine-tuning: weights, datasets, adapters (large, regenerable)
 evals/finetune/work/
+done.txt

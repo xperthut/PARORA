@@ -14,6 +14,7 @@ parora_agent.core, never a single module.
 """
 
 from parora_agent.guards import *  # noqa: F401,F403
+from parora_agent.livestatus import LiveStatus, live_status, step_text  # noqa: F401  (S21)
 
 
 def _log(msg: str, level: int = logging.INFO) -> None:
@@ -54,9 +55,38 @@ def _progress(status, msg: str) -> None:
     surfaced while the screen is still locked instead of only afterward in
     the debug expander.
     """
-    if status is not None:
+    if isinstance(status, LiveStatus):       # S21: the header line, not a log line
+        status.note(msg)
+    elif status is not None:
         status.update(label=msg)
         status.write(msg)
+
+
+# S21 — the live panel's hooks. Each is a no-op without a LiveStatus (the eval
+# harness passes no status box), and none of them touches model input.
+
+def _step_start(status, name: str, args: dict):
+    """A tool call begins: its plain-words line and clock appear in the panel."""
+    return status.tool_start(name, args) if isinstance(status, LiveStatus) else None
+
+
+def _step_end(status, step, name: str, result, ms=None, recovery=None) -> None:
+    """A tool call ended: tick or cross it, stop its clock, show its summary."""
+    if isinstance(status, LiveStatus):
+        status.tool_end(step, name, result, ms, recovery)
+
+
+def _status_plan(status, plan) -> bool:
+    """Draw the plan checklist; False when there is no live panel to draw it in."""
+    if isinstance(status, LiveStatus):
+        status.plan(plan)
+        return True
+    return False
+
+
+def _status_phases(status, rec) -> None:
+    if isinstance(status, LiveStatus):
+        status.phases(rec)
 
 
 def _dispatch_tool(name: str, args: dict) -> ToolResult:

@@ -17,6 +17,7 @@ import streamlit as st
 st.set_page_config(page_title="PARORA Lite", page_icon="🧬", layout="wide")
 
 from parora_agent import core            # noqa: E402
+from parora_agent.livestatus import activity_title, render_html   # noqa: E402  (S21 panel)
 
 
 @st.cache_resource(show_spinner=False)
@@ -62,6 +63,11 @@ with left:
         for mi, msg in enumerate(state.messages):
             with st.chat_message(msg["role"]):
                 st.markdown(msg["content"])
+                # S21: the run's live panel, kept under the reply it produced.
+                if _title := activity_title(msg.get("activity")):
+                    with st.expander(_title, expanded=False):
+                        st.markdown(render_html(msg["activity"], live=False),
+                                    unsafe_allow_html=True)
                 # A reply that wrote files: the panels app.py has are not here,
                 # so this is the only way to get them off the machine.
                 for fi, (fp, ft) in enumerate(msg.get("files") or []):
@@ -100,7 +106,8 @@ with left:
             reply = core.run_agent(prompt, status=status)
             status.update(label="✅ Done", state="complete", expanded=False)
         state.messages.append({"role": "assistant", "content": reply,
-                               "files": core.request_files(state.get("request_no"))})
+                               "files": core.request_files(state.get("request_no")),
+                               "activity": state.get("last_activity")})
         st.rerun()
 
     c1, c2 = st.columns(2)

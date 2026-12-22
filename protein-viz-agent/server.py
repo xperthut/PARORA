@@ -120,6 +120,18 @@ class _Status:
     def markdown(self, msg, *_, **__):
         self._put("plan", {"text": str(msg)})
 
+    def live(self, snap: dict):
+        """
+        S21: the whole panel (livestatus.LiveStatus.snapshot) as one event —
+        current step, each step's start time / duration / summary, the plan
+        and research checklists, a queued job — drawn by the page with the
+        same fields app.py's panel shows. The label also drives the top bar.
+        """
+        self._put("live", snap)
+        if not snap.get("done"):
+            self._put("status", {"text": snap.get("label", "")})
+        self._check_scene()
+
     def empty(self):
         return self
 
@@ -184,13 +196,16 @@ def _run_stream(sess: _Session, prompt: str):
                 except Exception as e:                  # noqa: BLE001
                     log.exception("run_agent failed")
                     reply = f"Agent error: {e}"
-                core.state.messages.append({"role": "assistant", "content": reply})
+                activity = core.state.get("last_activity")
+                core.state.messages.append({"role": "assistant", "content": reply,
+                                            "activity": activity})
                 status._check_scene()
                 # S17: a reopened / new project replaced the chat — the page
                 # redraws it from /api/state.
                 put("reply", {"text": reply, "options": _clarify_options(),
                               "scene": _scene_key(),
                               "files": _request_files_payload(),
+                              "activity": activity,
                               "reload_chat": bool(core.state.pop("_chat_replaced", False))})
             finally:
                 sess.lock.release()

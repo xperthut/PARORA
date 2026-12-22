@@ -380,6 +380,8 @@ def _coordinate(user_prompt: str, status, plan: dict, segments: list, *, pending
     plan_slot = status.empty() if status is not None else None
 
     def _show_plan() -> None:
+        if _status_plan(status, plan):                    # S21 live checklist
+            return
         if plan_slot is not None:
             plan_slot.markdown("**Plan**\n\n" + _render_plan(plan).replace("\n", "  \n"))
 

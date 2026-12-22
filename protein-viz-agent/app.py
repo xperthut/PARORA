@@ -106,6 +106,7 @@ st.markdown(
 # below keep calling the same names.
 from parora_agent.core import *          # noqa: E402,F401,F403
 from parora_agent import core as agent_core  # noqa: E402,F401
+from parora_agent.livestatus import activity_title, render_html  # noqa: E402  (S21 panel)
 
 # S17: toolbar panels call tool_* functions directly, not through run_agent.
 # Rebind this script's own copies so each panel call is logged in the
@@ -2899,6 +2900,12 @@ with left:
         for _mi, msg in enumerate(st.session_state.messages):
             with st.chat_message(msg["role"]):
                 st.markdown(msg["content"])
+                # S21: the run's live panel, kept under the reply it produced,
+                # so what the agent did can be read after the fact.
+                if _act_title := activity_title(msg.get("activity")):
+                    with st.expander(_act_title, expanded=False):
+                        st.markdown(render_html(msg["activity"], live=False),
+                                    unsafe_allow_html=True)
                 # A reply that wrote files only ever said where they are on
                 # disk — no use from another machine, and the equivalent
                 # toolbar panel has always had a download button.
@@ -2982,7 +2989,9 @@ with left:
             st.session_state.messages.append({"role": "assistant", "content": reply,
                                               "fb": _feedback_record(prompt),
                                               "files": request_files(
-                                                  st.session_state.get("request_no"))})
+                                                  st.session_state.get("request_no")),
+                                              "activity": st.session_state.get(
+                                                  "last_activity")})
             status.update(label="✅ Done", state="complete", expanded=False)
         st.rerun()
 

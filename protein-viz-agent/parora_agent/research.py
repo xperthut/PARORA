@@ -724,6 +724,7 @@ def _research_run(rec: dict, status=None) -> str:
                 [{"label": "Keep going", "meaning": "continue the research plan"},
                  {"label": "Stop here", "meaning": "stop and report what is done"}])
         _progress(status, f"Phase {rec['phase'] + 1} of {len(rec['phases'])}: {ph['name']}…")
+        _status_phases(status, rec)                       # S21
         _log(f"🔬 Phase {rec['phase'] + 1}/{len(rec['phases'])}: {ph['name']}")
         reply = _research_phase(rec, ph, todo, status)
         rec["replies"].append({"phase": ph["name"], "reply": reply,
@@ -1143,6 +1144,7 @@ def _research_report(rec: dict, status=None) -> str:
     files (S17 export) when a project is open.
     """
     _progress(status, "Writing up the findings…")
+    _status_phases(status, rec)                           # S21
     answers = _research_answers(rec)
     rec["answers"] = answers
     lines = [f"**{rec['title']}**", ""]

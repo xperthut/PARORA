@@ -20,9 +20,10 @@
 #             (benzamidine into 3PTB: 0.41 Å).
 #
 #             SMILES resolution: an explicit SMILES is used as given; a
-#             3-letter PDB component code is looked up at RCSB; a chemical
-#             name goes to PubChem. Only the identifier leaves the machine —
-#             never the structure, never a sequence.
+#             3-letter PDB component code comes from the local table or the
+#             lookup cache, else RCSB; a chemical name goes to PubChem, with
+#             the local sources as the offline fallback. Only the identifier
+#             leaves the machine — never the structure, never a sequence.
 # =============================================================================
 
 import json
@@ -180,9 +181,92 @@ def smiles_from_name(name: str) -> tuple:
             p.get("Title") or term)
 
 
+# ── Offline resolution: built-in table and the lookup cache (A5b) ────────────
+#
+# A booth with no network could not dock at all: `dock_ligand("BEN")` on a
+# loaded 3PTB went to data.rcsb.org and PubChem for the SMILES even though
+# BEN's atoms are in the file (A2, 2026-12-26). These two local sources answer
+# a *component code* before the network is touched, and every successful
+# network lookup is cached for the next one.
+#
+# The table is RCSB's own `SMILES_stereo` for each demo component, copied
+# verbatim on 2026-12-26, so an offline answer is byte-identical to the online
+# one and nothing the model sees changes with the network (CLAUDE.md rule 5).
+# A chemical *name* still goes to PubChem first, since only PubChem knows what
+# a name means; the aliases below are the offline fallback for the demo names.
+BUILTIN_LIGAND_SMILES = {
+    "BEN": ("[H]/N=C(\\c1ccccc1)/N", "BENZAMIDINE"),
+    "ERL": ("CCCC[C@@H]([C@H](O)S(=O)(=O)O)N",
+            "(1S,2S)-2-azanyl-1-oxidanyl-hexane-1-sulfonic acid"),
+    "AQ4": ("COCCOc1cc2c(cc1OCCOC)ncnc2Nc3cccc(c3)C#C",
+            "[6,7-BIS(2-METHOXY-ETHOXY)QUINAZOLINE-4-YL]-(3-ETHYNYLPHENYL)AMINE"),
+    "ATP": ("c1nc(c2c(n1)n(cn2)[C@H]3[C@@H]([C@@H]([C@H](O3)CO[P@@](=O)(O)O[P@]"
+            "(=O)(O)OP(=O)(O)O)O)O)N", "ADENOSINE-5'-TRIPHOSPHATE"),
+    "HEM": ("CC1=C(C2=CC3=[N]4C(=CC5=C(C(=C6[N-]5[Fe]47[N-]2C1=CC8=[N]7C(=C6)"
+            "C(=C8C=C)C)C)CCC(=O)O)C(=C3C)CCC(=O)O)C=C",
+            "PROTOPORPHYRIN IX CONTAINING FE"),
+}
+BUILTIN_LIGAND_NAMES = {"benzamidine": "BEN", "erlotinib": "AQ4",
+                        "tarceva": "AQ4", "atp": "ATP", "heme": "HEM",
+                        "haem": "HEM", "adenosine triphosphate": "ATP"}
+
+# Beside the structure cache: both are runtime data for the same molecules,
+# both gitignored, both survive a restart.
+LIGAND_CACHE = Path("./structures/ligand_smiles.json")
+
+
+def _ligand_cache() -> dict:
+    """Past successful lookups, keyed by the query as asked (upper case)."""
+    try:
+        data = json.loads(LIGAND_CACHE.read_text())
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def cache_ligand(query: str, smiles: str, name: str, source: str) -> None:
+    """Remember one resolution, so the next one needs no network."""
+    key = (query or "").strip().upper()
+    if not key or not smiles:
+        return
+    data = _ligand_cache()
+    data[key] = {"smiles": smiles, "name": name, "source": source}
+    try:
+        LIGAND_CACHE.parent.mkdir(parents=True, exist_ok=True)
+        LIGAND_CACHE.write_text(json.dumps(data, indent=1, sort_keys=True))
+    except Exception:
+        pass                                  # a cache miss is not an error
+
+
+def ligand_offline(query: str) -> tuple:
+    """
+    (smiles, name, source) from the cache or the built-in table, else ("","","").
+
+    The cache is checked first: it holds exactly what the service returned for
+    this query, while the table holds only the demo components.
+    """
+    key = (query or "").strip().upper()
+    hit = _ligand_cache().get(key)
+    if hit and hit.get("smiles"):
+        return hit["smiles"], hit.get("name", ""), hit.get("source") or "pdb"
+    if key in BUILTIN_LIGAND_SMILES:
+        smiles, name = BUILTIN_LIGAND_SMILES[key]
+        return smiles, name, "pdb"
+    code = BUILTIN_LIGAND_NAMES.get(key.lower())
+    if code:
+        smiles, name = BUILTIN_LIGAND_SMILES[code]
+        return smiles, name, "pdb"
+    return "", "", ""
+
+
 def resolve_ligand(text: str) -> dict:
     """
     Work out what to dock from whatever the user said.
+
+    A component code is answered from the local table or the lookup cache
+    before the network, so a booth with no wifi still docks the ligand that is
+    already in the file; a name goes to PubChem first and falls back to the
+    local sources only when the lookup fails.
 
     Returns:
         {smiles, name, source, query}; smiles is "" when nothing resolved.
@@ -194,15 +278,24 @@ def resolve_ligand(text: str) -> dict:
     if looks_like_smiles(q) and not re.fullmatch(r"[A-Z0-9]{1,3}", q.upper()):
         return {"smiles": q, "name": "", "source": "given", "query": q}
     if re.fullmatch(r"[A-Za-z0-9]{1,3}", q):
+        smiles, name, source = ligand_offline(q)
+        if smiles:
+            return {"smiles": smiles, "name": name, "source": source, "query": q}
         smiles, name = smiles_from_pdb_code(q)
         if smiles:
+            cache_ligand(q, smiles, name, "pdb")
             return {"smiles": smiles, "name": name, "source": "pdb", "query": q}
     smiles, name = smiles_from_name(q)
     if smiles:
+        cache_ligand(q, smiles, name, "pubchem")
         return {"smiles": smiles, "name": name, "source": "pubchem", "query": q}
     smiles, name = smiles_from_pdb_code(q)
     if smiles:
+        cache_ligand(q, smiles, name, "pdb")
         return {"smiles": smiles, "name": name, "source": "pdb", "query": q}
+    smiles, name, source = ligand_offline(q)
+    if smiles:
+        return {"smiles": smiles, "name": name, "source": source, "query": q}
     return {"smiles": "", "name": "", "source": "", "query": q}
 
 

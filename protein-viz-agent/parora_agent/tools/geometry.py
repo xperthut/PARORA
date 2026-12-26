@@ -300,6 +300,55 @@ def _store_interactions(entry, found) -> None:
     state.interactions = drawn
 
 
+# Words a user or the model writes for one interaction *type*, mapped to the
+# key interactions.py stores on each record. "highlight them" after "find the
+# disulfide bonds" sends target="disulfide bonds", which parsed as neither a
+# residue nor a selection, so the opening demo's last beat highlighted nothing
+# (A2, 2026-12-26). The nouns are optional: "disulfides" and "salt bridges"
+# both land here.
+_INTERACTION_TYPE_WORDS = [
+    ("disulfide",    r"(?:di[\s-]?sulphide|di[\s-]?sulfide|ss[\s-]?bond)"),
+    ("hbond",        r"(?:hydrogen|h)[\s-]?bond"),
+    ("salt_bridge",  r"(?:salt[\s-]?bridge|ion[\s-]?pair)"),
+    ("pi_stacking",  r"(?:pi|π)[\s\-–—]*(?:pi|π)?[\s\-]?stack(?:ing)?"),
+    ("cation_pi",    r"cation[\s\-–—]*(?:pi|π)"),
+    # "metal" and "hydrophobic" alone are NGL selection keywords (_NGL_WORDS),
+    # so 'highlight the hydrophobic residues' must stay a residue class and
+    # only the interaction wording comes here.
+    ("metal",        r"metal[\s\-]?(?:coordination|bond)"),
+    ("hydrophobic",  r"hydrophobic[\s\-]?(?:contact|interaction)"),
+]
+
+# How each type is named when counted, so a reply reads "the 3 disulfide
+# bonds" and not "3 disulfide bonds" or "no metal coordinations".
+_INTERACTION_TYPE_PLURAL = {
+    "salt_bridge": "salt bridges", "hbond": "hydrogen bonds",
+    "disulfide": "disulfide bonds", "pi_stacking": "π–π stacking contacts",
+    "cation_pi": "cation–π contacts", "metal": "metal coordination contacts",
+    "hydrophobic": "hydrophobic contacts",
+}
+
+
+def _interaction_type_target(spec: str):
+    """
+    (type key, matched text) when `spec` names one interaction type, else
+    (None, None).
+
+    Only the type and its own nouns may be in the string: "the disulfide
+    bonds" and "disulfides" match, "CYS40 disulfide partner" does not, so a
+    residue specification still goes to the normal parser.
+    """
+    text = (spec or "").strip().lower()
+    if not text:
+        return None, None
+    text = re.sub(r"^(?:the|all|any|every)\s+", "", text)
+    for kind, word in _INTERACTION_TYPE_WORDS:
+        if re.fullmatch(rf"{word}s?(?:\s+(?:bonds?|bridges?|interactions?|"
+                        rf"contacts?|pairs?|residues?|sites?))?", text):
+            return kind, text
+    return None, None
+
+
 def tool_find_interactions(target: str = "", types: str = "",
                            radius: float = 0.0, include_water: bool = False,
                            limit: int = 25) -> ToolResult:
@@ -499,6 +548,26 @@ def tool_highlight(target: str, style: str = "ball+stick",
         # highlight('heme_neighbors') failed twice with "could not make sense
         # of 'heme', 'neighbors'" (S7 self-check eval).
         ngl, labels = state.selections[spec], [f"the selection '{spec}'"]
+    elif _interaction_type_target(spec)[0] is not None:
+        kind, _ = _interaction_type_target(spec)
+        hits = [m for m in state.interactions if m["type"] == kind]
+        label_of = _INTERACTION_TYPE_PLURAL[kind]
+        if not state.interactions:
+            return _fail("No interactions have been found yet — run find_interactions first.",
+                         hints=["find_interactions"])
+        if not hits:
+            return _fail(f"The last interaction scan found no {label_of} — "
+                         "run find_interactions again for that type.",
+                         hints=["find_interactions"])
+        sels = []
+        for m in hits:
+            for end in (m["a"], m["b"]):
+                residue = end.split(".")[0]
+                if residue not in sels:
+                    sels.append(residue)
+        ngl = " or ".join(sels)
+        labels = [f"{len(sels)} residues in the {len(hits)} {label_of} "
+                  "from the last scan"]
     elif _pocket_target(spec) != (None, None):
         pocket_keys, label = _pocket_target(spec)
         if pocket_keys is None:

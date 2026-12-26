@@ -124,6 +124,9 @@ protein-viz-agent/recipes/user/
 # S17 saved projects (session state, chat, provenance, file copies, reports)
 protein-viz-agent/projects/
 
+# Report
+Report/
+
 # S19 fine-tuning: weights, datasets, adapters (large, regenerable)
 evals/finetune/work/
 done.txt

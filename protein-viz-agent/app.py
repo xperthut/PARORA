@@ -140,6 +140,18 @@ try:
 except Exception:                      # missing directory — fall back below
     _viewer_component = None
 
+# Both fallbacks reach for the CDN, which is exactly what the vendored copy
+# exists to avoid, so neither may pass unnoticed: at a venue with no wifi the
+# viewer would simply stay empty and nothing would say why.
+if _viewer_component is None:
+    log.warning("Viewer component not declared (%s): the viewer falls back to "
+                "a one-way iframe loading NGL from %s, so it needs network "
+                "access.", _VIEWER_DIR, NGL_CDN)
+elif not NGL_LOCAL.exists():
+    log.warning("Vendored %s is missing from %s: the viewer loads NGL from %s "
+                "instead and needs network access. Restore the file.",
+                NGL_JS, _VIEWER_DIR, NGL_CDN)
+
 
 def handle_viewer_event(event) -> bool:
     """
@@ -3296,7 +3308,8 @@ with right:
                 if handle_viewer_event(event):
                     st.rerun()
             else:
-                st.components.v1.html(build_ngl_html(), height=700, scrolling=False)
+                st.components.v1.html(build_ngl_html().replace(NGL_JS, NGL_CDN),
+                                      height=700, scrolling=False)
     else:
         st.info("Load a structure to begin. Try: **\"Load the insulin receptor\"**, "
                 "**\"Fetch 3pp0\"**, or **\"What structures are there for EGFR?\"** — "

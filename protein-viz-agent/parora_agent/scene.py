@@ -26,8 +26,8 @@ from parora_agent.config import *  # noqa: F401,F403
 #              keys and the viewer, so renaming or reloading never mixes layers
 #   pdb_id     display label (accession, or the file stem for a local file)
 #   path       local .pdb path; every structure is on disk, including uploads
-#   source     "rcsb" (fetched, so the viewer can stream it from RCSB) or
-#              "local" (the file's text must be embedded in the viewer HTML)
+#   source     "rcsb" (a PDB entry: the viewer can stream it from RCSB if
+#              the file at path is gone) or "local"/"alphafold" (only copy)
 #   visible    per-structure show/hide, independent of representation layers
 #   color      hex colour identifying this structure in the "By structure" scheme
 #   matrix     16 floats, column-major, from a superposition — or None
@@ -168,8 +168,9 @@ def register_structure(pdb_id: str, path: str, source: str = "rcsb",
     Args:
         pdb_id     : Accession or label to show in the UI.
         path       : Local .pdb path.
-        source     : "rcsb" if the viewer may stream it from RCSB by accession,
-                     "local" if its text must be embedded in the viewer HTML.
+        source     : "rcsb" for a PDB entry, which the viewer may stream from
+                     RCSB by accession if the file at `path` is gone;
+                     "local" (or "alphafold") when `path` is the only copy.
         make_active: Point the analysis tools at this structure.
 
     Returns:

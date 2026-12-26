@@ -127,3 +127,13 @@ protein-viz-agent/projects/
 # S19 fine-tuning: weights, datasets, adapters (large, regenerable)
 evals/finetune/work/
 done.txt
+
+# LaTeX build artifacts (publication.tex)
+*.aux
+*.out
+*.log
+*.bbl
+*.blg
+*.synctex.gz
+publication.pdf
+archive.txt

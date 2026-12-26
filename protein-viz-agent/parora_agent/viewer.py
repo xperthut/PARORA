@@ -15,6 +15,28 @@ parora_agent.core, never a single module.
 
 from parora_agent.loop import *  # noqa: F401,F403
 
+# NGL.js is shipped in viewer_component/ so the viewer needs no CDN. The name
+# is relative: Streamlit serves it beside the component's page, server.py from
+# a route of its own. A bare st.components.v1.html iframe has nothing to
+# resolve it against, so that fallback swaps in NGL_CDN.
+NGL_JS = "ngl-2.5.0.js"
+NGL_CDN = "https://unpkg.com/ngl@2.5.0/dist/ngl.js"
+# Where the vendored copy lives. A checkout without it (or a Dockerfile that
+# lost the COPY line) would serve a relative src that 404s and draw an empty
+# viewer, so ngl_src() names the CDN in that case instead — the fallback is
+# only ever taken when the local file is genuinely absent.
+NGL_LOCAL = Path(__file__).resolve().parent.parent / "viewer_component" / NGL_JS
+
+
+def ngl_src() -> str:
+    """The `src` build_ngl_html() puts on NGL's script tag.
+
+    The vendored file name, which the viewer's host page resolves against its
+    own URL (Streamlit serves the component directory; server.py has a route),
+    unless that file is missing — then the CDN, which needs the network.
+    """
+    return NGL_JS if NGL_LOCAL.exists() else NGL_CDN
+
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # NGL.js HTML renderer
@@ -28,11 +50,11 @@ def _viewer_payload() -> dict:
     concatenating a block of JavaScript per structure, is what keeps the viewer
     code readable now that any number of structures can be open at once.
 
-    Each structure carries either a `url` (fetched entries stream straight from
-    RCSB) or `data` (the file's text, for anything local — an upload or a path
-    the user gave). The local case has to be embedded: the browser cannot read
-    a path on the server's disk, which is why local files never used to appear
-    in the viewer at all.
+    Each structure carries `data`, the text of its file on the server's disk
+    (the browser cannot read that path itself), so the viewer needs no network
+    and draws the same coordinates the tools analysed. Only a PDB entry whose
+    file is missing or empty falls back to `url`, streamed from RCSB; any other
+    unreadable file has neither.
     """
     bg = state.background
     reps = state.representations
@@ -73,13 +95,12 @@ def _viewer_payload() -> dict:
             # same geometry the measurement was taken from, not a copy of the
             # number that could drift out of step with it.
         }
-        if s["source"] == "rcsb":
+        try:
+            entry["data"] = Path(s["path"]).read_text(errors="replace") or None
+        except Exception:
+            pass
+        if entry["data"] is None and s["source"] == "rcsb":
             entry["url"] = f"https://files.rcsb.org/download/{s['pdb_id']}.pdb"
-        else:
-            try:
-                entry["data"] = Path(s["path"]).read_text(errors="replace")
-            except Exception:
-                entry["url"] = None     # unreadable file — the viewer skips it
         payload.append(entry)
 
     return {
@@ -522,7 +543,7 @@ def build_ngl_html() -> str:
                       border-radius:5px;cursor:pointer;font:inherit;}
     </style>
 
-    <script src="https://unpkg.com/ngl@2/dist/ngl.js"></script>
+    <script src="__NGL_JS__"></script>
     <script>
     (function(){
         var CFG      = __CFG__;
@@ -1010,6 +1031,7 @@ def build_ngl_html() -> str:
             .replace("__BG_LABEL__", bg_label)
             .replace("__LEGEND__", legend_rows)
             .replace("__IXNKEY__", ixn_key)
+            .replace("__NGL_JS__", ngl_src())
             .replace("__CFG__",    cfg_json))
 
 

@@ -229,6 +229,24 @@ async def favicon():
     return FileResponse(str(_LOGO_DIR / "favicon.ico"), media_type="image/x-icon")
 
 
+@app.get("/" + core.NGL_JS, include_in_schema=False)
+async def ngl_js():
+    """The vendored NGL build, so the viewer never needs the CDN.
+
+    build_ngl_html() points the script tag at this route by relative name; if
+    the file is absent it names core.NGL_CDN instead and this route is never
+    requested, which is why a missing file is a startup warning, not a 404
+    the user has to interpret.
+    """
+    return FileResponse(str(core.NGL_LOCAL), media_type="text/javascript")
+
+
+if not core.NGL_LOCAL.exists():
+    log.warning("Vendored %s is missing from %s: the viewer loads NGL from %s "
+                "instead and needs network access. Restore the file.",
+                core.NGL_JS, core.NGL_LOCAL.parent, core.NGL_CDN)
+
+
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request):
     sid, _ = _get_session(request)

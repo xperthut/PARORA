@@ -16,3 +16,4 @@ Ollama.dmg
 # Files moved aside by undo (S9)
 .undo_trash/
 jobs/
+jobs_docker/

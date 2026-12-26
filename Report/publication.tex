@@ -1,0 +1,330 @@
+% =============================================================================
+% PARORA — manuscript skeleton
+% Developer : Methun Kamruzzaman
+% Created   : 2026-12-25
+%
+% Class: plain `article` on purpose, so this compiles anywhere while the venue
+% is still open. Switch when the venue is fixed:
+%   Bioinformatics (OUP)  -> \documentclass{bioinfo} (OUP template)
+%   JCIM / J. Cheminform. -> \documentclass[journal=jcisd8]{achemso}
+%   BMC Bioinformatics    -> \documentclass{bmcart}
+% Only the preamble changes; the section bodies below carry over.
+%
+% CONVENTIONS (keep these; they are the house style for this paper)
+%   - First-person plural. Methods in present tense, experiments in past.
+%   - Full paragraphs. Bullets only for the contribution list and for
+%     numbered observations in Results.
+%   - Labels prefixed: sec:, fig:, tab:, eq:.
+%   - Every number carries the run or file it came from, as a % comment.
+%
+% TWO MARKERS, both defined below. Neither may survive submission:
+%   \pending{...}  a number or claim that is NOT yet measured. Every one of
+%                  these maps to an M-item in suggestion.txt TIER 5.
+%   \verify{...}   a citation or external fact to check against the source
+%                  before submission. No citation in this file has been
+%                  verified against the published record yet.
+% =============================================================================
+
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{xcolor}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+
+\newcommand{\pending}[1]{\textcolor{red}{[PENDING: #1]}}
+\newcommand{\verify}[1]{\textcolor{blue}{[VERIFY: #1]}}
+\newcommand{\parora}{PARORA}
+
+\title{\parora{}: a local agentic interface for protein structure analysis}
+
+\author{Methun Kamruzzaman\thanks{Corresponding author.} \\
+  Department of Computer Science and Data Science \\
+  Meharry Medical College \\
+  \texttt{\pending{email}}
+  \and
+  \pending{co-authors, in the order agreed with the department}}
+
+\date{\today}
+
+\begin{document}
+\maketitle
+
+% =============================================================================
+\begin{abstract}
+% Write this LAST. Draft below is a placeholder whose numbers come from runs
+% already on disk; the two \pending{} values are the ones M1-M4 produce.
+Structural biology workflows combine structure retrieval, geometric analysis,
+preparation, docking and simulation setup across several tools, each with its
+own interface and scripting language. We present \parora{}, a natural-language
+interface that places a tool-calling agent in front of this workflow. The agent
+runs entirely on local hardware through Ollama, requires no cloud API key and
+no data egress, and drives 82 registered tools over established backends
+(RCSB PDB, UniProt, NGL, DSSP, AutoDock Vina, AmberTools, Foldseek, fpocket,
+ESM-2, ESMFold and others). On a 225-case benchmark spanning 17 task
+categories, \parora{} completes \pending{held-out pass rate, M2} of held-out
+tasks at a median of \pending{median latency on the reference machine, M2}
+seconds per turn. In a controlled comparison, novice users completed
+\pending{task-completion result, M4} . We release the system and the benchmark
+under an open licence.
+\end{abstract}
+
+% =============================================================================
+\section{Introduction}
+\label{sec:intro}
+
+% Plain-English opening paragraph for a domain reader, per house style.
+% Content to write:
+%   - The workflow a structural biologist actually runs, and how many
+%     interfaces it spans.
+%   - Why a natural-language layer is not cosmetic: the barrier is syntax,
+%     not concept, and it falls hardest on trainees.
+%   - Why local inference matters in a clinical or IRB-governed setting.
+%   - What an "agentic" system adds over a chat wrapper: it plans, calls
+%     tools, recovers from failures and verifies its own output.
+% Keep novelty scoped: "To the best of our knowledge, ..." per house style.
+\pending{Introduction text, written after M1-M4 fix what the claims can be}
+
+Our contributions are the following.
+\begin{itemize}
+  \item A tool-calling agent architecture for protein structure analysis that
+        runs wholly on local hardware, with 82 registered tools, explicit
+        plan-then-act execution, automatic error recovery, a self-check pass
+        and confirm-and-undo on every write.
+  \item A coordinator with five tool-scoped specialist roles, and a
+        measurement of what that decomposition buys: equal accuracy at
+        reduced wall time (Sec.~\ref{sec:results-specialists}).
+  \item A negative result on parameter-efficient fine-tuning for this task,
+        which we report in full because it bears on how local agents should
+        be built (Sec.~\ref{sec:results-finetune}).
+  \item A 225-case benchmark with per-category scoring, released with the
+        system, together with \pending{the held-out user-authored set, M2}.
+\end{itemize}
+
+% =============================================================================
+\section{Related work}
+\label{sec:related}
+
+% Four strands. Cite 4-8 works each; NONE of these citations exist in the
+% repository yet and none has been verified against the published record.
+%
+% (a) Molecular visualization and analysis environments:
+%     PyMOL, ChimeraX, VMD, NGL, Mol*.            \verify{all}
+% (b) Structure prediction and search backends this work builds on:
+%     ESMFold, AlphaFold, Foldseek, MMseqs2, DSSP, fpocket,
+%     AutoDock Vina, AmberTools/GROMACS.           \verify{all}
+% (c) LLM agents with tool use: the planning/acting literature, tool
+%     retrieval, self-critique, and agent evaluation harnesses. \verify{all}
+% (d) LLM agents applied to chemistry and biology, which is the closest
+%     comparison class and where the reviewer will look hardest.
+%     Note for whoever writes this: find the cloud-model chemistry agents
+%     and state plainly what differs here (local inference, no API key,
+%     no egress) rather than claiming they do less.  \verify{all}
+\pending{Related work section, with verified citations}
+
+% =============================================================================
+\section{System}
+\label{sec:system}
+
+\subsection{Overview}
+\label{sec:system-overview}
+% One agent core, three front ends. Source of truth: docs/architecture.md.
+% Figure: adapt logo/arch.png, or redraw to the paper's notation.
+\pending{Architecture paragraph and Fig.~\ref{fig:arch}}
+
+\begin{figure}[!htbp]
+  \centering
+  % \includegraphics[width=\linewidth]{figures/architecture.pdf}
+  \caption{\parora{} architecture. \pending{self-contained caption naming
+  every component in the figure}}
+  \label{fig:arch}
+\end{figure}
+
+\subsection{Tool registry and retrieval}
+\label{sec:system-tools}
+% 82 tool schemas (parora_agent/registry.py, counted 2026-12-25). Sending all
+% of them exceeds what a local model handles reliably, so the ranker offers a
+% subset per turn. Source: docs/tools-and-prompting.md.
+\pending{Registry and ranker paragraph}
+
+\subsection{Plan, act, recover, verify}
+\label{sec:system-loop}
+% Source: docs/agent-loop.md. Cover, in this order: structured tool results;
+% working memory; plan-then-act; recipes; the self-check pass; automatic
+% error recovery; confirm-and-undo; parallel tool calls.
+\pending{Agent loop paragraph}
+
+\subsection{Specialist roles}
+\label{sec:system-specialists}
+% Five roles (visualization, structure analysis, preparation/simulation,
+% sequence/evolution, literature), each with its own system rules, a narrow
+% tool list and its own model. A coordinator segments the plan by role and
+% writes the final reply. Source: parora_agent/specialists.py.
+\pending{Specialist paragraph}
+
+\subsection{Reproducibility and provenance}
+\label{sec:system-provenance}
+% Every turn is recorded: prompt, plan, each tool call with arguments,
+% result and timing, recovery attempts, gates, specialist roles, reply.
+% This is the claim a reviewer of an LLM system will press hardest, so make
+% it concrete and show the record format.
+\pending{Provenance paragraph; include a worked example of one recorded turn}
+
+% =============================================================================
+\section{Evaluation design}
+\label{sec:eval}
+
+% State the design before any number. What a reviewer needs to see:
+%   - What a case is, and how it is scored (expected tool calls with key
+%     arguments; forbidden calls; facts the reply must and must not state).
+%   - The 17 categories and why they exist, including the adversarial ones
+%     (ambiguity, destructive near-misses, guardrails, recovery).
+%   - The reference machine and the model, for every reported number.
+%   - Author-authored versus user-authored cases, stated plainly. This is
+%     the benchmark's main threat to validity and must not be buried.
+%   - The baselines of Sec.~\ref{sec:results-baselines} and why they are the
+%     right ones.
+\pending{Evaluation design section}
+
+\begin{table}[!htbp]
+  \centering\footnotesize
+  \caption{Benchmark composition, 225 cases in 17 categories
+  (\texttt{evals/prompts.jsonl}, 2026-12-25).}
+  \label{tab:benchmark}
+  \begin{tabular}{lr lr lr}
+    \toprule
+    Category & $n$ & Category & $n$ & Category & $n$ \\
+    \midrule
+    lookup       & 51 & guardrail   & 22 & destructive & 19 \\
+    recovery     & 17 & multiturn   & 16 & science     & 16 \\
+    ambiguity    & 15 & multistep   & 12 & recipe      &  9 \\
+    selfcheck    &  9 & jobs        &  8 & multidomain &  8 \\
+    multihard    &  8 & plan        &  7 & research    &  3 \\
+    project      &  3 & parallel    &  2 &             &    \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+% =============================================================================
+\section{Results}
+\label{sec:results}
+
+\subsection{Task completion on the benchmark}
+\label{sec:results-benchmark}
+% MEASURED, run 20261225-193658: 215/216 scored cases, qwen2.5:14b, remote
+% GPU host. Report the skipped cases and why (absent optional backends).
+% Do NOT present this as a held-out result: these cases are author-authored
+% and were used during development. Say so in this subsection, not only in
+% the limitations.
+\pending{Benchmark results paragraph and per-category table}
+
+\subsection{Held-out, user-authored tasks}
+\label{sec:results-heldout}
+% The experiment that makes the benchmark credible. See M2.
+\pending{Held-out results, M2}
+
+\subsection{Comparison with baselines}
+\label{sec:results-baselines}
+% See M1. Three arms: a general local model with no tool layer; a scripted
+% workflow over the same backends; PARORA.
+\pending{Baseline comparison, M1}
+
+\subsection{Specialist decomposition}
+\label{sec:results-specialists}
+% MEASURED (suggestion.txt S18, multihard x3, one session, 2026-12-09).
+% Accuracy ties; the win is wall time. State the tie first, plainly: a
+% reviewer who finds it hidden will distrust everything else.
+Table~\ref{tab:specialists} reports the specialist comparison.
+\pending{Paragraph: the tie at 24/24, the 20--25\% wall-time reduction, and
+the mechanism (more model calls, each with a smaller prompt)}
+
+\begin{table}[!htbp]
+  \centering\footnotesize
+  \caption{Coordinator with specialist roles versus a single agent, on the
+  eight six-step \texttt{multihard} cases, three repeats in one session
+  (2026-12-09). Accuracy is identical; wall time is not.}
+  \label{tab:specialists}
+  \begin{tabular}{lrrr}
+    \toprule
+    Configuration & Passed & Wall time (s) & Model calls \\
+    \midrule
+    Single agent                      & 24/24 & 3835 & 153 \\
+    Specialists, all 14b              & 24/24 & 3078 & 196 \\
+    Specialists, literature role 7b   & 24/24 & 2878 & 196 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Model selection}
+\label{sec:results-models}
+% MEASURED, two separate sweeps. Keep them apart: different case counts.
+%   107 scored cases, 2026-09-28, M2 Max: 7b 92.5% / 2.8 s; 14b 97.2% / 6.2 s;
+%     qwen3:14b 96.3% / 5.3 s; 32b 95.3% / 11.3 s; qwen3:32b 97.2% / 12.7 s;
+%     qwen3:8b 89.7% / 3.3 s.
+%   199 cases, 2026-12-13: 14b 194; qwen3:14b 187; qwen3.5:9b 181; 7b 179.
+% Also the hardware result: on an RTX 5070 Ti, flash attention with q8_0 KV
+% moved the model fully onto the GPU, 193->196 of 199 and 10.7->6.0 s/turn.
+\pending{Model selection paragraph and table}
+
+\subsection{Fine-tuning does not help}
+\label{sec:results-finetune}
+% MEASURED, 60 held-out cases, three repeats: base qwen2.5:7b 56/60;
+% LoRA r1 54/60; LoRA r2 53/60; qwen2.5:14b 60/60 (single repeat).
+% Report the mechanism, not only the number: the data filter kept 391 text
+% rows against 48 tool-call follow-up rows, so the model learned to make one
+% call and stop. That diagnosis is the contribution here.
+\pending{Fine-tuning paragraph and table}
+
+\subsection{Goal-level research runs}
+\label{sec:results-research}
+% See M3 and M5. Five benchmark goals with expert ratings.
+\pending{Research-mode results, M3 and M5}
+
+% =============================================================================
+\section{Discussion}
+\label{sec:discussion}
+
+\subsection{Limitations}
+\label{sec:limitations}
+% Write these before a reviewer does. State each plainly and do not soften:
+%   1. Benchmark authorship. Author-written cases encode the authors'
+%      phrasing; M2 addresses this but does not remove it.
+%   2. Single model family. Results are qwen2.5; generalization untested.
+%   3. Latency. Seconds per turn, minutes for a research phase.
+%   4. The agent plans over tools it has; a task needing an absent backend
+%      is reported as unavailable, not solved.
+%   5. Research-mode reports are reviewed by \pending{number, M5} experts
+%      on five goals. That is a small validation set.
+%   6. Regex gates remain in places where the local model is unreliable,
+%      so the system is not purely model-driven.
+\pending{Limitations section}
+
+\subsection{Future work}
+\label{sec:future}
+\pending{Future work: multi-user deployment, broader model families, wider
+goal-level evaluation}
+
+% =============================================================================
+\section{Availability}
+\label{sec:availability}
+
+% Fill before submission; most journals gate acceptance on this section.
+Source code, the benchmark and the evaluation harness are available at
+\pending{public repository URL}. The system installs with a single command and
+requires no cloud credentials. Version \pending{release tag} was used for every
+result reported here. \pending{Licence}. \pending{Archived DOI, e.g. Zenodo}.
+
+% =============================================================================
+\section*{Acknowledgments}
+\pending{Funding and acknowledgments, cleared with the department}
+
+% =============================================================================
+% No .bib exists yet, and no citation in this file has been checked against
+% the published record. Create references.bib only when each entry has been
+% verified (authors, venue, year, volume, pages, DOI) against the publisher.
+% \bibliographystyle{plain}
+% \bibliography{references}
+
+\end{document}

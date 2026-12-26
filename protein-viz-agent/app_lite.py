@@ -43,6 +43,15 @@ try:
 except Exception:                       # directory missing: one-way viewer
     _viewer = None
 
+# Either fallback puts NGL back on the CDN — see app.py; say so in the log so
+# an offline machine's empty viewer has an explanation.
+if _viewer is None:
+    core.log.warning("Viewer component not declared: NGL falls back to %s and "
+                     "the viewer needs network access.", core.NGL_CDN)
+elif not core.NGL_LOCAL.exists():
+    core.log.warning("Vendored %s is missing: NGL falls back to %s and the "
+                     "viewer needs network access.", core.NGL_JS, core.NGL_CDN)
+
 
 def _apply_viewer_event(event) -> bool:
     """A new (not replayed) edit from the viewer; True when the scene changed."""
@@ -128,6 +137,7 @@ with right:
                                        key="ngl_viewer", default=None)):
             st.rerun()
     elif html:
-        st.components.v1.html(_HIDE_MENUS + html, height=700, scrolling=False)
+        st.components.v1.html(_HIDE_MENUS + html.replace(core.NGL_JS, core.NGL_CDN),
+                              height=700, scrolling=False)
     else:
         st.info("No structure loaded yet — ask for one, e.g. “Load 4HHB”.")

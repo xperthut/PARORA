@@ -5,3 +5,7 @@ primaryColor = "#650032"
 
 [theme.dark]
 primaryColor = "#BE9F2F"
+
+# No usage statistics to Streamlit: nothing about a session leaves the machine.
+[browser]
+gatherUsageStats = false

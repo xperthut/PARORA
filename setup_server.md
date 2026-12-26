@@ -406,8 +406,9 @@ Linux-specific changes:
 | `opm-back.cc.lehigh.edu`, `opm-assets.storage.googleapis.com` | membrane orientation (OPM) | runtime |
 | `search.foldseek.com` | online Foldseek search, only when there's no local DB and the user agrees | runtime, on consent |
 
-The **user's browser** loads NGL.js from `unpkg.com` (`ngl@2`). Users behind a
-firewall that blocks unpkg will see an empty viewer.
+NGL.js is served by PARORA itself (`viewer_component/`), not from a CDN. The
+**user's browser** needs no outside host: structures are sent from the server's
+own copy. It asks `files.rcsb.org` only if that copy has been deleted.
 
 Behind an HTTP proxy, export `HTTPS_PROXY` / `HTTP_PROXY` for the `parora`
 user (and in the systemd units) before running `run.sh`.
@@ -456,7 +457,7 @@ automatically.
 | Model replies very slowly | `ollama ps`: if it says CPU, check `nvidia-smi` and the driver, then reinstall Ollama after the driver; or use `qwen2.5:7b` |
 | Out of memory loading the model | `PARORA_MODEL_APP=qwen2.5:7b`, or lower `OLLAMA_NUM_PARALLEL` |
 | Page loads, then "Connecting..." forever | nginx is missing the WebSocket `Upgrade`/`Connection` headers |
-| Viewer is empty | browser can't reach `unpkg.com` |
+| Viewer is empty | check the browser console; if `structures/<ID>.pdb` was deleted, load the entry again |
 | A tool says "unavailable" | `bash run.sh --check` shows which optional piece is missing; see `logs/setup.log` |
 | DSSP crashes | `run.sh` already falls back to `dssp=3`; by hand: `conda install -n dssp --override-channels -c conda-forge "dssp=3"` |
 | Optional download skipped | low disk: free space (needs size + 5 GB), then run `bash run.sh` again |

@@ -267,7 +267,7 @@ bash deploy.sh
 
 **Step 3** — Open your browser at `http://localhost:8501`.
 
-The script automatically removes any previous container, rebuilds the image, and mounts local `structures/`, `membranes/`, `prepared/`, and `logs/` directories so downloaded/generated files persist between runs.
+The script automatically removes any previous container, rebuilds the image, and mounts local `structures/`, `membranes/`, `prepared/`, `logs/`, `projects/`, and `jobs_docker/` (background jobs) directories so downloaded/generated files persist between runs.
 
 ---
 

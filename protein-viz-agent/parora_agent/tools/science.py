@@ -119,6 +119,13 @@ def tool_score_conservation(chain: str = "", color: bool = True,
     names = {c["chain"]: c["molecule"] for c in chain_molecules(entry)}
     who = f" ({names[use]})" if names.get(use) else ""
     mean = sum(r["score"] for r in scored) / len(scored)
+    # What a grade means, in this tool's own words — carried verbatim into a
+    # research report through data["interpretation"] (T3), never paraphrased.
+    # The summary text is unchanged: same sentence, same place.
+    _grades_mean = (
+        f"Grades 1-9 rank positions WITHIN this chain: 9 = the most conserved ninth of "
+        f"chain {use}, 1 = the most variable ninth. They are relative, so a grade 9 in a "
+        "fast-evolving protein need not be conserved in absolute terms.")
     lines = [
         f"Evolutionary conservation of {entry['pdb_id']} chain {use}{who} — MMseqs2 "
         f"homology search against {res['database']}, scored by Jensen-Shannon divergence "
@@ -127,9 +134,7 @@ def tool_score_conservation(chain: str = "", color: bool = True,
         f"{res['n_hits']} homolog(s) aligned; {len(scored)} of {len(tokens)} positions "
         f"scored (the rest had too little coverage). Mean score {mean:.2f} "
         "(0 = no more conserved than background, 1 = invariant across the homologs).",
-        f"Grades 1-9 rank positions WITHIN this chain: 9 = the most conserved ninth of "
-        f"chain {use}, 1 = the most variable ninth. They are relative, so a grade 9 in a "
-        "fast-evolving protein need not be conserved in absolute terms.",
+        _grades_mean,
         "",
         f"Most conserved ({len(top)}): " + ", ".join(
             f"{r['label']} (grade {r['grade']}, {r['score']:.2f})" for r in top),
@@ -147,7 +152,8 @@ def tool_score_conservation(chain: str = "", color: bool = True,
     caveats.append("the score depends on which homologs the database holds, so a family with "
                    "few sequenced members scores differently from a well-sampled one")
     caveats.extend(notes)
-    lines.append("Caveats: " + "; ".join(caveats) + ".")
+    _caveat_line = "Caveats: " + "; ".join(caveats) + "."
+    lines.append(_caveat_line)
 
     state.conservation = {
         "path": entry["path"], "pdb_id": entry["pdb_id"], "chain": use,
@@ -165,6 +171,7 @@ def tool_score_conservation(chain: str = "", color: bool = True,
                                 "score": r["score"]} for r in top],
             "least_conserved": [{"residue": r["label"], "grade": r["grade"],
                                  "score": r["score"]} for r in reversed(bottom)],
+            "interpretation": [_grades_mean, _caveat_line],
             "summary": (f"{len(scored)} positions of chain {use} scored from "
                         f"{res['n_hits']} homologs; most conserved: "
                         + ", ".join(r["label"] for r in top[:5]))}
@@ -506,14 +513,18 @@ def tool_dock_ligand(ligand: str, site: str = "", exhaustiveness: int = 0,
         "id": uuid.uuid4().hex[:8], "type": "ball+stick", "selection": "all",
         "color": "magenta", "transparency": 0.0, "visible": True,
         "sid": find_structure(label_id)["sid"], "_sel_name": "docked_pose"})
+    # What a Vina score is and is not, in this tool's own words — carried
+    # verbatim into a research report (T3, with the redock verdict beside it).
+    # The summary text is unchanged: same sentence, same place.
+    _score_means = ("How to read this: a Vina score is an empirical scoring-function estimate, "
+                    "not a measured affinity and not a binding free energy; differences under "
+                    "about 1 kcal/mol mean little, and scores for different ligands are only "
+                    "roughly comparable. Nothing here says the molecule actually binds.")
     lines += ["",
               f"The top pose is in the viewer as {label_id} (ball+stick, magenta), in the same "
               f"frame as {entry['pdb_id']}. Files written under {out_dir}/ "
               "(complex_top_pose.pdb, poses.sdf, poses.pdbqt).",
-              "How to read this: a Vina score is an empirical scoring-function estimate, not a "
-              "measured affinity and not a binding free energy; differences under about "
-              "1 kcal/mol mean little, and scores for different ligands are only roughly "
-              "comparable. Nothing here says the molecule actually binds."]
+              _score_means]
     data = {"pdb_id": entry["pdb_id"], "ligand": name, "smiles": lig["smiles"],
             "ligand_source": lig["source"], "site": label, "center": center, "size": size,
             "exhaustiveness": ex, "best_score": best["score"], "poses": res["poses"],
@@ -521,6 +532,7 @@ def tool_dock_ligand(ligand: str, site: str = "", exhaustiveness: int = 0,
             "crystal_ligand": crystal_code if redock else None,
             "engine": f"Vina {dk.vina_version()}",
             "model_prediction": True,
+            "interpretation": ([verdict] if verdict else []) + [_score_means],
             "summary": (f"{name} docked into {label}: best Vina score "
                         f"{best['score']:.2f} kcal/mol"
                         + (f"; top-pose RMSD to {crystal_code} "
@@ -593,10 +605,12 @@ def tool_predict_structure(sequence: str = "", protein: str = "", name: str = ""
     bands = {}
     for p in plddt:
         bands[ef.band(p)] = bands.get(ef.band(p), 0) + 1
-    lines = [
-        f"PREDICTED MODEL — ESMFold ({res['model']}), {res['length']} residues, folded here in "
-        f"{res['seconds']} s on {res['device']}. A computational prediction from sequence "
-        "alone: no experimental data, no MSA, no template, and not a deposited structure.",
+    # What the numbers mean, in this tool's own words. Kept as its own list and
+    # handed on in data["interpretation"] (T3): a research report must carry
+    # these sentences verbatim, because the model's paraphrase of them invented
+    # a definition ("pTM 0.412 — similarity to known structures", which pTM is
+    # not). The summary text below is unchanged — same bytes, same order.
+    confidence = [
         f"Mean pLDDT {mean:.1f} ({ef.band(mean)})"
         + (f", pTM {res['ptm']}" if res["ptm"] is not None else "")
         + ". pLDDT is the model's own confidence per residue, 0-100; pTM estimates whether "
@@ -606,11 +620,16 @@ def tool_predict_structure(sequence: str = "", protein: str = "", name: str = ""
     ]
     if low:
         shown = ", ".join(f"{a}-{b}" if a != b else str(a) for a, b in low[:10])
-        lines.append(f"Below pLDDT {ef.CONFIDENT:.0f} (treat as unreliable, and in a "
-                     f"single-sequence model often genuinely disordered): {shown}"
-                     + (f" and {len(low) - 10} more range(s)" if len(low) > 10 else "") + ".")
+        confidence.append(f"Below pLDDT {ef.CONFIDENT:.0f} (treat as unreliable, and in a "
+                          f"single-sequence model often genuinely disordered): {shown}"
+                          + (f" and {len(low) - 10} more range(s)" if len(low) > 10 else "") + ".")
     else:
-        lines.append(f"Every residue scores at or above pLDDT {ef.CONFIDENT:.0f}.")
+        confidence.append(f"Every residue scores at or above pLDDT {ef.CONFIDENT:.0f}.")
+    lines = [
+        f"PREDICTED MODEL — ESMFold ({res['model']}), {res['length']} residues, folded here in "
+        f"{res['seconds']} s on {res['device']}. A computational prediction from sequence "
+        "alone: no experimental data, no MSA, no template, and not a deposited structure.",
+    ] + confidence
     if accession:
         lines.append(f"Sequence taken from UniProt {accession}.")
     if note:
@@ -630,6 +649,7 @@ def tool_predict_structure(sequence: str = "", protein: str = "", name: str = ""
             "ptm": res["ptm"], "low_confidence_ranges": [list(r) for r in low],
             "accession": accession or None, "seconds": res["seconds"],
             "low_confidence": mean < ef.CONFIDENT,
+            "interpretation": confidence,
             "summary": (f"ESMFold model of {label} ({res['length']} aa), mean pLDDT {mean:.1f}"
                         + (f", pTM {res['ptm']}" if res["ptm"] is not None else ""))}
     return _ok("\n".join(lines), data, files=[res["path"]],
@@ -759,17 +779,21 @@ def tool_compute_ddg(residue: str, mutant: str = "", wildtype: str = "", chain: 
         lines.append(f"Position burial: {rsa:.0%} relative solvent accessibility "
                      f"({'buried' if rsa <= 0.10 else 'exposed' if rsa >= 0.30 else 'partly buried'}"
                      ", Shrake-Rupley over this file).")
-    lines.append(
+    # What this number means, in this tool's own words (T3): the reading and
+    # sign convention above, and the error it carries. Summary text unchanged.
+    _how_to_read = (
         f"How to read this: both engines are empirical predictors with a mean absolute error "
         f"around {ddg.TYPICAL_ERROR:.0f} kcal/mol and correlation near 0.5-0.7 against "
         "measured ΔΔG, so the direction (destabilizing or not) is far more trustworthy than "
         f"the number, and anything within ±{ddg.NOISE} kcal/mol of zero is noise. It is the "
         "folding stability of this one structure — not activity, not binding, not expression, "
         "and not a measurement.")
+    lines.append(_how_to_read)
     data = {"model_prediction": True, "pdb_id": entry["pdb_id"], "chain": use,
             "mutation": f"{wt}{resseq}{icode}{mut}", "wildtype": wt, "mutant": mut,
             "residue": f"{resseq}{icode}", "ddg": value, "engine": res["engine"],
             "reading": ddg.reading(value), "rsa": None if rsa is None else round(rsa, 2),
+            "interpretation": [lines[0], _how_to_read],
             "summary": f"{wt}{resseq}{mut} ΔΔG {value:+.2f} kcal/mol ({res['engine']}) — "
                        f"{ddg.reading(value)}"}
     return _ok("\n".join(lines), data, hints=["predict_mutation_effect", "score_conservation"])

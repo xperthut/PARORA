@@ -162,9 +162,11 @@ def tool_predict_mutation_effect(residue: str, mutant: str = "", wildtype: str =
         "ΔΔG, and not computed from this structure's 3D coordinates.",
         f"Position: {entry['pdb_id']} chain {use}{who}, {target['resname']} {resseq}{icode}",
     ]
+    _band_line = ""
     if mut:
         llr = lp[mut] - lp[wt]
-        lines.append(f"{wt}{resseq}{mut}: log-likelihood ratio {llr:+.2f} → {esm.band(llr)}")
+        _band_line = f"{wt}{resseq}{mut}: log-likelihood ratio {llr:+.2f} → {esm.band(llr)}"
+        lines.append(_band_line)
     # Stated in words: qwen2.5:7b called a native probability of 0.20 "high".
     expect = ("strongly expected — a tightly constrained position" if p_wt >= 0.5 else
               "moderately expected" if p_wt >= 0.2 else
@@ -209,13 +211,18 @@ def tool_predict_mutation_effect(residue: str, mutant: str = "", wildtype: str =
     caveats.append("sequence taken from the residues observed in this file, not the full "
                    "UniProt sequence")
     caveats.extend(notes)
-    lines.append("Caveats: " + "; ".join(caveats) + ".")
+    _caveat_line = "Caveats: " + "; ".join(caveats) + "."
+    lines.append(_caveat_line)
     # data["model_prediction"] is what run_agent's ESM caveat footer keys on.
     data = {"model_prediction": True, "model": model, "pdb_id": entry["pdb_id"],
             "chain": use, "residue": f"{resseq}{icode}", "wildtype": wt,
             "native_probability": round(p_wt, 2), "native_rank": wt_rank,
             "top": {a: round(math.exp(lp[a]), 2) for a in ranked[:5]},
-            "low_confidence": wt_rank > 3 or p_wt < 0.10}
+            "low_confidence": wt_rank > 3 or p_wt < 0.10,
+            # What this score means, in this tool's own words — carried
+            # verbatim into a research report (T3). Summary text unchanged.
+            "interpretation": [lines[0]] + ([_band_line] if _band_line else [])
+                              + [_caveat_line]}
     if mut:
         data.update({"mutant": mut, "llr": round(lp[mut] - lp[wt], 2),
                      "band": esm.band(lp[mut] - lp[wt])})

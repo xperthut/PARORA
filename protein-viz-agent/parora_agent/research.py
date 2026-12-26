@@ -824,6 +824,19 @@ _GIST_TAIL = re.compile(r"\n\s*(?:Criteria used|Drawn in the viewer|Method|"
 RESEARCH_GIST_CHARS = 700
 
 
+def _interpretation(f: dict) -> list:
+    """
+    The tool's own words for what its number means (T3), from
+    data["interpretation"]: the pLDDT band and the pTM definition, a ΔΔG's
+    sign convention and error, a conservation grade's relativity and caveats,
+    a Vina score's redock verdict. Carried verbatim and never paraphrased —
+    goal 5's report glossed pTM 0.412 as "similarity to known structures",
+    which is not what pTM is.
+    """
+    out = f.get("data", {}).get("interpretation") if isinstance(f.get("data"), dict) else None
+    return [" ".join(str(t).split()) for t in out if str(t).strip()] if isinstance(out, list) else []
+
+
 def _research_gist(f: dict) -> str:
     """
     What a call found, for the report — more than a memory line.
@@ -840,7 +853,13 @@ def _research_gist(f: dict) -> str:
     text = " ".join(text.split())
     if f["files"]:
         text += " Files: " + ", ".join(Path(p).name for p in f["files"][:3])
-    return text if len(text) <= RESEARCH_GIST_CHARS else text[:RESEARCH_GIST_CHARS] + " …"
+    if len(text) > RESEARCH_GIST_CHARS:
+        text = text[:RESEARCH_GIST_CHARS] + " …"
+    # After the cut, never inside it: predict_structure's one-line data summary
+    # ("mean pLDDT 61.0, pTM 0.412") is all the evidence block held, so the
+    # findings call had the numbers and none of the tool's words for them.
+    extra = [t for t in _interpretation(f) if t not in text]
+    return " ".join([text] + extra) if extra else text
 
 
 def _research_keep_findings(rec: dict, ph: dict) -> None:
@@ -871,6 +890,9 @@ def _research_keep_findings(rec: dict, ph: dict) -> None:
             "fact": ", ".join(f["id"] for f in mine),
             "evidence": " | ".join(gists) if mine else s["note"],
             "files": list(dict.fromkeys(p for f in mine for p in f["files"])),
+            # The tool's own wording for what its number means (T3), kept per
+            # finding so the report can print it verbatim.
+            "interpretation": list(dict.fromkeys(t for f in mine for t in _interpretation(f))),
             # Which caveats this result really earns: describe_fold on a
             # classified chain returned no AlphaFold hit, so the report must
             # not carry the AlphaFold limit (seen on 1CRN).
@@ -1011,6 +1033,37 @@ def _question_findings(rec: dict, i: int) -> list:
     return sorted(own + other,
                   key=lambda f: (_evidence_rank(f)[0], 0 if f["question"] == i else 1,
                                  f["step"]))
+
+
+# A question that asks what a tool's own number MEANS is answered in that
+# tool's words, verbatim (T3). Goal 5 asked how confident the model was in its
+# predicted fold: the report called mean pLDDT 61.0 "moderate confidence" and
+# described pTM 0.412 as similarity to known structures, which pTM is not —
+# it is the model's estimate of its own global fold accuracy, as
+# predict_structure's own result says. The tool defines its bands correctly
+# and the findings call paraphrased it, so for these questions the answer is
+# not written by the model at all. One entry per tool whose result carries a
+# data["interpretation"]; a question about the FINDING (which residues, what
+# fold) is untouched and still answered from the evidence.
+_VERBATIM_TOPIC = [
+    ({"predict_structure"},
+     re.compile(r"\bconfiden(?:ce|t)\b|\bplddt\b|\bptm\b|\breliab|\bmodel qualit|"
+                r"\bhow (?:good|accurate|trustworthy)\b|\btrust", re.I)),
+]
+
+
+def _verbatim_answer(rec: dict, i: int) -> str:
+    """The tool's own wording as question `i`'s answer, or '' (T3)."""
+    q = rec["questions"][i - 1]
+    for tools, pattern in _VERBATIM_TOPIC:
+        if not pattern.search(q):
+            continue
+        said = [t for f in _question_findings(rec, i)
+                if f["tool"] in tools and f["status"] == "done"
+                for t in (f.get("interpretation") or [])]
+        if said:
+            return " ".join(dict.fromkeys(said))
+    return ""
 
 
 def _research_cannot(rec: dict, i: int) -> str:
@@ -1161,6 +1214,14 @@ def _research_report(rec: dict, status=None) -> str:
         # answered it from nothing ("There is one").
         if not any(f["status"] == "done" for f in ev):
             a = None
+        # What a number means is the tool's to say, not the model's (T3): the
+        # band text and the pTM definition go in as the tool wrote them.
+        verbatim = _verbatim_answer(rec, i)
+        if verbatim:
+            a = {"question": i, "answer": verbatim, "unsupported": [], "verbatim": True}
+            by_q[i] = a
+            answers = [x for x in answers if x["question"] != i] + [a]
+            rec["answers"] = sorted(answers, key=lambda x: x["question"])
         lines.append(a["answer"] if a else
                      "_No finding: no step of the plan produced evidence for this._")
         # Said by code, not trusted to the findings call: a resistance,

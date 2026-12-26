@@ -566,6 +566,55 @@ _RESEARCH_YES = re.compile(r"^\s*(yes|y|ok(ay)?|sure|go|go ahead|run it|do it|pr
 _RESEARCH_NO = re.compile(r"^\s*(no|n|nope|cancel|stop|abort|never mind|don'?t)\b", re.I)
 
 
+# T4: a bare continuation after the report is delivered. With the report in
+# the chat history the model reads a weak finding as unfinished work and
+# re-opens a phase the run already closed — goal 2's third turn asked which
+# residue to probe after the run was done. Matched whole, without the model,
+# like every other S20 phrase, so no other request's model input changes.
+_RESEARCH_GO_ON = re.compile(
+    r"\s*(?:and\s+|so\s+|ok(?:ay)?[,\s]+|right[,\s]+)?(?:please\s+)?"
+    r"(?:go on|carry on|keep going|continue|proceed|go ahead|next|"
+    r"what(?:'s| is) next|and then)"
+    r"(?:\s+(?:with|from|on)\s+(?:it|that|this|the (?:plan|research|run|analysis)))?"
+    r"\s*[.!?]*\s*", re.I)
+
+
+def _research_closing(rec: dict) -> str:
+    """
+    The answer to a continuation of a finished run: what the report already
+    settled, and what it did not — stated, never asked. A done run is not
+    resumed and no closed phase is re-opened; a new goal starts a new run,
+    with its own plan and its own approval.
+    """
+    _log("🔬 Continuation after a finished run — answering from the report")
+    answers = {a["question"]: a for a in (rec.get("answers") or [])}
+    lines = [f"That research run is finished — **{rec['title']}** — and its report above "
+             f"is the whole of it. What it settled:", ""]
+    open_qs = []
+    for i, q in enumerate(rec["questions"], 1):
+        a = answers.get(i)
+        if a and a.get("answer"):
+            lines.append(f"**Q{i}. {q}**")
+            lines.append(a["answer"])
+            if a.get("unsupported"):
+                lines.append("  _Not found in the evidence: "
+                             + ", ".join(a["unsupported"]) + " — treat with caution._")
+            lines.append("")
+        else:
+            open_qs.append(f"Q{i}. {q}")
+    short = [f"{f['goal']} ({f['status']}"
+             + (f" — {f['note']}" if f["note"] else "") + ")"
+             for ph in rec["phases"] for f in ph["steps"]
+             if f["status"] in ("failed", "skipped")]
+    if open_qs:
+        lines += ["**Left unanswered by that plan**"] + [f"- {t}" for t in open_qs] + [""]
+    if short:
+        lines += ["**Steps that did not produce evidence**"] + [f"- {t}" for t in short] + [""]
+    lines.append("Nothing of that plan is still running. A further question is a new run: "
+                 "state it as a goal and a fresh plan comes back for approval.")
+    return "\n".join(lines).strip()
+
+
 def _research_question(rec: dict, text: str, options: list) -> str:
     """Park the record and ask; the next message is read by _research_command."""
     state.research_pending = rec
@@ -584,6 +633,14 @@ def _research_command(user_prompt: str, status=None):
     pending = state.get("research_pending")
     if pending is not None:
         return _research_answer(pending, user_prompt, status)
+    # T4: a finished run does not re-open. "go on" after the report is
+    # answered from the report, by code; the model never sees the turn.
+    rec = state.get("research")
+    if (rec and rec.get("done") and rec.get("questions")
+            and not state.get("clarify") and not state.get("plan_paused")
+            and _RESEARCH_GO_ON.fullmatch(user_prompt or "")):
+        state.agent_trace, state.agent_plan, state.agent_critic = [], None, []
+        return _research_closing(rec)
     if not _research_wanted(user_prompt):
         return None
     _log(f"🔬 Research goal: {user_prompt}")

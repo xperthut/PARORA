@@ -17,10 +17,22 @@ Two arms run here; the third does not and must not pretend to.
            silently compares two machines.
 
   notools  The same local model, same prompts, same scoring, with an empty
-           tool list. This bounds how much of the benchmark score is the model
-           answering from memory and how much is the tool layer. Implemented by
-           replacing the agent's tool-offering function for the duration of the
-           run; nothing in parora_agent/ is modified.
+           tool list at every model call. Implemented by replacing the agent's
+           tool-offering function for the duration of the run; nothing in
+           parora_agent/ is modified.
+
+           READ THIS BEFORE QUOTING ITS NUMBER. The arm bounds MODEL-INITIATED
+           tool calling, not the tool layer. Two things it does not remove,
+           both measured on run 20261227-024330:
+             1. The planner and the recipe layer advance a plan by calling
+                tools IN CODE, with no model tool call. 7 of the 48 frozen
+                cases ran tools this way and all 7 passed. The analysis script
+                counts them separately; do not average them in.
+             2. The harness preloads the structure, and the working memory and
+                the anti-hallucination gates stay active, so a gate's refusal
+                text reaches the model. This is not a bare language model and
+                must never be described as one. Building that arm would mean
+                removing the preload, which changes what the cases test.
 
   external PyMOL/ChimeraX driven by a cloud-model agent, and a human writing
            the script by hand. NOT RUN HERE. It needs software this machine

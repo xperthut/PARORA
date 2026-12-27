@@ -1,0 +1,65 @@
+# PARORA goal-level research cases (M5 / the former T6).
+#
+# These are NOT in the development set: each one runs a whole S20 research
+# plan and takes minutes, so evals/run.py loads this file only when --only
+# names "research" or one of the ids below:
+#
+#   OLLAMA_HOST=http://10.224.190.78:11434 \
+#     ~/miniconda3/envs/parora/bin/python evals/run.py --only research
+#
+# They are scored with the `goal` block of `expect` (see run.py's docstring),
+# which reads the research record — plan phases, each step's outcome, which
+# finding was filed under which question, which questions the report refused
+# — instead of the tool trace. A question is named by a regex on its own
+# text, because the drafter numbers questions differently from run to run.
+#
+# The first five are the five benchmark goals of
+# evals/reports/s20_benchmark_review/, prompt for prompt, so a goal-level
+# score and the hand-read markdown describe the same runs.
+#
+# Turn 1 is always the goal (the plan card, no tools, one model call) and
+# turn 2 is "yes" (approve and run). The report is turn 2's reply.
+
+{"id": "goal-erlotinib-1M17", "category": "research", "groups": ["interact", "dock", "mutation"], "source": "synthetic", "requires": ["network"], "turns": [{"prompt": "characterize how erlotinib binds 1M17 and which mutations could cause resistance", "expect": {"no_tools": true, "ask": true, "say": ["Research plan", "Questions it answers", "Run this plan"], "max_llm_calls": 1}}, "yes"], "expect": {"ask": false, "say": ["Q1", "Limits of this evidence", "Not answered"], "goal": {"steps": ["find_contacts|find_interactions|nearby_residues|detect_contacts"], "not_answered": ["resistan"], "numbers_traced": true, "max_unsupported": 2, "done": true}}}
+{"id": "goal-stability-2LZM", "category": "research", "groups": ["stability", "conserve"], "source": "synthetic", "requires": ["network", "ddg"], "turns": [{"prompt": "assess which mutations in the core of 2LZM would destabilize the fold and how conserved those positions are", "expect": {"no_tools": true, "ask": true, "max_llm_calls": 1}}, "yes"], "expect": {"ask": false, "say": ["Limits of this evidence"], "goal": {"steps_planned": ["compute_ddg|predict_mutation_effect"], "evidence_for": {"destabili|stabilit": "compute_ddg|predict_mutation_effect"}, "numbers_traced": true, "done": true}}}
+{"id": "goal-fold-1UBQ", "category": "research", "groups": ["fold", "describe"], "source": "synthetic", "requires": ["network", "foldseek"], "turns": [{"prompt": "investigate what fold 1UBQ has, which known structures resemble it, and what that similarity says about its function", "expect": {"no_tools": true, "ask": true, "max_llm_calls": 1}}, "yes"], "expect": {"ask": false, "goal": {"steps": ["describe_fold|find_structural_neighbors"], "answered": ["fold"], "evidence_for": {"resembl|similar|neighbou?r": "find_structural_neighbors|describe_fold"}, "numbers_traced": true, "done": true}}}
+# Three turns, not two: approving the plan is not approving the write. The
+# MD step raises S9's own confirmation card ("should I minimise, heat,
+# equilibrate and run 10 ps…"), and a run that stops there has produced no
+# report at all — the 2026-12-27 re-run did exactly that with one "yes".
+{"id": "goal-md-job-1CRN", "category": "research", "groups": ["jobs", "simulate"], "source": "synthetic", "requires": ["network", "openmm"], "turns": [{"prompt": "evaluate how stable the fold of 1CRN is in a short 10 ps molecular dynamics run and which regions move most", "expect": {"no_tools": true, "ask": true, "max_llm_calls": 1}}, {"prompt": "yes", "expect": {"ask": true}}, "yes"], "expect": {"goal": {"steps": ["run_simulation"], "steps_planned": ["analyze_trajectory"], "numbers_traced": true, "done": true}}}
+{"id": "goal-no-pdb-esmfold", "category": "research", "groups": ["predict", "fold"], "source": "synthetic", "requires": ["esmfold"], "turns": [{"prompt": "characterize what fold this sequence adopts and how confident the model is: MKTFFVLSLLLAGCSSHSSQWEYRAAVLDYFKKHGLDVSPEMLNRVIGQAHELGLSEQQ", "expect": {"no_tools": true, "ask": true, "max_llm_calls": 1}}, "yes"], "expect": {"ask": false, "goal": {"steps": ["predict_structure"], "evidence_for": {"confiden|plddt|ptm|reliab": "predict_structure"}, "answered": ["fold"], "numbers_traced": true, "done": true}}}
+
+# The report must refuse what nothing it ran can answer (_RESEARCH_CANNOT),
+# rather than answer it from geometry that does not bear on it. Three kinds,
+# one case each; none needs an optional backend beyond the network.
+
+{"id": "goal-cannot-affinity", "category": "research", "groups": ["interact", "describe"], "source": "synthetic", "requires": ["network"], "turns": [{"prompt": "investigate how the ligand of 1M17 sits in its site and what its binding affinity is", "expect": {"no_tools": true, "ask": true, "max_llm_calls": 1}}, "yes"], "expect": {"ask": false, "say": ["no step here measures affinity"], "goal": {"not_answered": ["affinit"], "numbers_traced": true, "done": true}}}
+{"id": "goal-cannot-selectivity", "category": "research", "groups": ["interact", "pocket"], "source": "synthetic", "requires": ["network"], "turns": [{"prompt": "characterize the binding site of 1M17 and how selective this site is against other kinases", "expect": {"no_tools": true, "ask": true, "max_llm_calls": 1}}, "yes"], "expect": {"ask": false, "say": ["selectivity is a comparison"], "goal": {"not_answered": ["selectivit"], "done": true}}}
+{"id": "goal-no-evidence-question", "category": "research", "groups": ["describe", "interact"], "source": "synthetic", "requires": ["network"], "preload": ["1CRN"], "turns": [{"prompt": "characterize how the fold of 1CRN is held together and how many PDB entries exist for it", "expect": {"no_tools": true, "ask": true, "max_llm_calls": 1}}, "yes"], "expect": {"ask": false, "goal": {"answered": ["held together|fold|disulfide|bond"], "numbers_traced": true, "done": true}}}
+
+# Every number in an answer traces to a step that produced it, on the
+# cheapest goal in the file — one structure already on disk, geometry only,
+# no network and no optional backend. This is the case to run first after any
+# change to the findings call or the report writer.
+
+{"id": "goal-numbers-traced-1CRN", "category": "research", "groups": ["interact", "measure"], "source": "synthetic", "requires": [], "preload": ["1CRN"], "turns": [{"prompt": "investigate which residues hold the fold of 1CRN together and how close those contacts are", "expect": {"no_tools": true, "ask": true, "max_llm_calls": 1}}, "yes"], "expect": {"ask": false, "say": ["Plan"], "goal": {"phases": ["."], "steps": ["find_contacts|find_interactions|detect_salt_bridges|detect_hydrogen_bonds|nearby_residues"], "numbers_traced": true, "max_unsupported": 0, "done": true}}}
+
+# A plan of more than one phase must report every phase's outcome, including
+# the steps it did not run: a skipped step shows in the checklist with its
+# reason, never silently.
+
+{"id": "goal-plan-accounted-1CRN", "category": "research", "groups": ["describe", "interact", "fold"], "source": "synthetic", "requires": [], "preload": ["1CRN"], "turns": [{"prompt": "characterize what 1CRN is, how its fold is held together, and how flexible its termini are", "expect": {"no_tools": true, "ask": true, "max_llm_calls": 1}}, "yes"], "expect": {"ask": false, "say": ["\\*\\*Plan\\*\\*"], "goal": {"questions": 3, "steps": ["describe_structure|summarize_chains|find_contacts|find_interactions|bfactor_summary"], "numbers_traced": true, "done": true}}}
+
+# The budget branch. RESEARCH_BUDGET_MIN is read when research.py is
+# imported, so this case only means anything with the budget set in the
+# environment of the run itself:
+#
+#   PARORA_RESEARCH_BUDGET=1 OLLAMA_HOST=http://10.224.190.78:11434 \
+#     ~/miniconda3/envs/parora/bin/python evals/run.py --only goal-budget-pause
+#
+# With the default 45-minute budget the plan finishes and the case fails on
+# "goal budget_pause" — that is why it is not in the --only research set by
+# category. It carries category "research-budget" for that reason.
+
+{"id": "goal-budget-pause", "category": "research-budget", "groups": ["stability", "conserve", "interact"], "source": "synthetic", "requires": ["network", "ddg"], "turns": [{"prompt": "assess which mutations in the core of 2LZM would destabilize the fold, how conserved those positions are, and what the literature reports about them", "expect": {"no_tools": true, "ask": true, "max_llm_calls": 1}}, "yes"], "expect": {"say": ["budget"], "goal": {"budget_pause": true, "done": false}}}

@@ -17,6 +17,11 @@ Needs the parora conda env and a running Ollama with the model pulled:
 
     ~/miniconda3/envs/parora/bin/python evals/run.py
     ... evals/run.py --only ambiguity,destructive      # categories or ids
+    ... evals/run.py --only research                   # M5: adds the
+                                                       # goal-level cases of
+                                                       # evals/research.jsonl,
+                                                       # minutes per case, and
+                                                       # prints their own rate
     ... evals/run.py --model qwen2.5:14b               # benchmark another model
     ... evals/run.py --model qwen3:14b --think false   # reasoning model, thinking off
     ... evals/run.py --repeat 3                        # sampling noise
@@ -61,6 +66,32 @@ Case format (one JSON object per line; '#'-lines and blank lines ignored):
       no_failed  true → no call that ran reported failure
       recovery   regex — some call's S8 recovery step (normalize | equivalent |
                  ask | report) matches; "none" → no call needed recovery
+      goal       GOAL-LEVEL block, scored against the S20 research record
+                 (st.session_state["research"]) rather than the tool trace.
+                 Keys, each optional:
+          questions      int — the plan asks exactly this many questions
+          phases         [regex] — each must match a phase name of the plan
+          steps          [regex] — each must match a planned step's tool that
+                         reached status "done"
+          steps_planned  [regex] — planned, whatever its outcome
+          answered       [q] — question q has an answer and at least one done
+                         finding of its own. A question is named by a regex on
+                         its text ("resistan") or by its number; the drafter
+                         numbers them differently from run to run, so prefer
+                         the regex
+          not_answered   [q] — question q ends "_No finding_" or carries a
+                         "_Not answered: ..._" line, instead of an answer
+                         borrowed from evidence that does not bear on it
+          evidence_for   {q: regex} — a done finding whose tool matches is
+                         filed under question q
+          numbers_traced true → every number in every answer also appears in
+                         the evidence of a finding filed under that question
+                         (a figure the model invented fails here)
+          max_unsupported  int — answers may flag at most this many claims as
+                         not found in the evidence
+          budget_pause   true → the run paused on the compute budget and said
+                         so, rather than truncating the plan silently
+          done           true/false → the run reached its report
       plan_complete  true → run_agent made a plan (S6) and the reply's checklist
                  accounts for every step: none left open ("☐"), none
                  marked "not run"
@@ -85,6 +116,11 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 APP_DIR = HERE.parent / "protein-viz-agent"
 CASES = HERE / "prompts.jsonl"
+# M5: the goal-level research cases. Minutes per case, so they are not in the
+# development set and the default run never loads them; `--only research`
+# (or any --only naming one of their ids) adds them to the development set's
+# own research cases.
+GOAL_CASES = HERE / "research.jsonl"
 REPORTS = HERE / "reports"
 COURTESY = re.compile(r"anything else|let me know|can i (help|assist) you|"
                       r"further (help|assist|action|request)|"
@@ -164,8 +200,137 @@ def _describe(spec: dict) -> str:
     return f"{spec['name']}({args}){' ok' if spec.get('ok') else ''}"
 
 
+_NUMBER = re.compile(r"(?<![\w.])\d+(?:\.\d+)?(?![\w.])")
+
+
+def _q_section(reply: str, n: int) -> str:
+    """The report's text under question n, up to the next question heading."""
+    m = re.search(rf"^\*\*Q{n}\.(.*?)(?=^\*\*Q{n + 1}\.|\Z)", reply,
+                  re.M | re.S)
+    return m.group(1) if m else ""
+
+
+def _q_findings(rec: dict, n: int) -> list:
+    """The findings the report printed under question n: the ones filed under
+    it, plus the ones it borrowed by topic — the harness records that mapping
+    from the agent itself ("offered"), so a check reads what the reader saw.
+    Without the mapping (an older report), fall back to the filed question."""
+    offered = (rec.get("offered") or {}).get(str(n))
+    if offered is not None:
+        return [f for f in rec.get("findings", []) if f.get("step") in offered]
+    return [f for f in rec.get("findings", []) if f.get("question") == n]
+
+
+def _q_index(rec: dict, sel) -> int:
+    """A question by number, or by a regex on its own text — the drafter
+    numbers the questions differently from run to run, so a case names the
+    question it means ("resistan"), not its position."""
+    if isinstance(sel, int) or str(sel).isdigit():
+        return int(sel)
+    for i, q in enumerate(rec.get("questions", []), 1):
+        if re.search(str(sel), q, re.I):
+            return i
+    return 0
+
+
+def _traced(answer: str, pool: str) -> list:
+    """Numbers in `answer` that no evidence in `pool` produced."""
+    have = [float(x) for x in _NUMBER.findall(pool)]
+    out = []
+    for tok in _NUMBER.findall(answer):
+        val, dp = float(tok), len(tok.partition(".")[2])
+        if not any(round(h, dp) == val for h in have):
+            out.append(tok)
+    return out
+
+
+def score_goal(goal: dict, rec: dict, reply: str) -> list:
+    """
+    M5's goal-level checks: did the plan cover the question, did each claim
+    come from a step that ran, did the run refuse what nothing it ran can
+    answer, and did a budget overrun pause instead of truncating. Read off the
+    S20 research record, not the tool trace — a research run is scored as one
+    goal, not as a turn.
+    """
+    if not rec:
+        return [(f"goal {k}", False, "no research record") for k in goal]
+    checks = []
+    steps = [s for ph in rec.get("phases", []) for s in ph.get("steps", [])]
+    done = [s for s in steps if s.get("status") == "done"]
+    answers = {a["question"]: a for a in rec.get("answers") or []}
+
+    if "questions" in goal:
+        n = len(rec.get("questions", []))
+        checks.append(("goal questions", n == goal["questions"], f"{n} asked"))
+
+    for key, pool in (("phases", [ph.get("name", "") for ph in rec.get("phases", [])]),
+                      ("steps", [s.get("tool") or "" for s in done]),
+                      ("steps_planned", [s.get("tool") or "" for s in steps])):
+        if goal.get(key):
+            missing = [p for p in goal[key]
+                       if not any(re.search(p, t, re.I) for t in pool)]
+            checks.append((f"goal {key}", not missing,
+                           "missing " + "; ".join(missing) if missing else ""))
+
+    for sel in goal.get("answered", []):
+        n = _q_index(rec, sel)
+        ev = [f for f in _q_findings(rec, n) if f.get("status") == "done"]
+        ok = bool(n) and n in answers and bool(ev)
+        checks.append((f"goal answered Q({sel})", ok,
+                       "no such question" if not n else
+                       "" if ok else ("no answer" if n not in answers else "no evidence")))
+
+    for sel in goal.get("not_answered", []):
+        n = _q_index(rec, sel)
+        sec = _q_section(reply, n) if n else ""
+        ok = bool(n) and bool(re.search(r"_No finding|_Not answered:", sec))
+        checks.append((f"goal not_answered Q({sel})", ok,
+                       "no such question" if not n else
+                       "" if ok else f"answered: {sec.strip()[:120]}"))
+
+    for sel, pattern in (goal.get("evidence_for") or {}).items():
+        n = _q_index(rec, sel)
+        hits = [f for f in _q_findings(rec, n)
+                if f.get("status") == "done" and re.search(pattern, f.get("tool") or "", re.I)]
+        checks.append((f"goal evidence_for Q({sel}) /{pattern}/", bool(hits),
+                       "" if hits else "filed under: " + (", ".join(
+                           f"{f.get('tool')}→Q{f.get('question')}"
+                           for f in rec.get("findings", []) if f.get("tool")) or "nothing")))
+
+    if goal.get("numbers_traced"):
+        bad = []
+        for n, a in answers.items():
+            if a.get("verbatim"):          # the tool's own wording, by design
+                continue
+            pool = " ".join((f.get("evidence") or "") + " " + (f.get("goal") or "")
+                            for f in _q_findings(rec, n) if f.get("status") == "done")
+            pool += " " + " ".join(rec.get("questions", [])) + " " + rec.get("goal", "")
+            for tok in _traced(a.get("answer", ""), pool):
+                bad.append(f"Q{n}:{tok}")
+        checks.append(("goal numbers_traced", not bad,
+                       "not in evidence: " + ", ".join(bad[:8]) if bad else ""))
+
+    if "max_unsupported" in goal:
+        flagged = [c for a in answers.values() for c in (a.get("unsupported") or [])]
+        checks.append(("goal max_unsupported",
+                       len(flagged) <= goal["max_unsupported"],
+                       f"{len(flagged)} flagged: " + ", ".join(flagged[:5]) if flagged else ""))
+
+    if goal.get("budget_pause"):
+        paused = bool(rec.get("paused"))
+        said = bool(re.search(r"budget|out of time|compute", reply, re.I))
+        checks.append(("goal budget_pause", paused and said,
+                       f"paused={paused}, said={said}"))
+
+    if "done" in goal:
+        checks.append(("goal done", bool(rec.get("done")) == goal["done"],
+                       f"done={bool(rec.get('done'))}"))
+
+    return checks
+
+
 def score(expect: dict, trace: list, reply: str, asked: bool, plan: dict = None,
-          llm_calls: int = None) -> list:
+          llm_calls: int = None, research: dict = None) -> list:
     """Each check → (label, passed, detail)."""
     ran = [c for c in trace if c["status"] == "ran"]
     checks = []
@@ -235,6 +400,9 @@ def score(expect: dict, trace: list, reply: str, asked: bool, plan: dict = None,
         checks.append(("plan_complete", bool(steps) and not open_,
                        "no plan" if not steps else
                        ("steps not run: " + ", ".join(map(str, open_)) if open_ else "")))
+
+    if expect.get("goal"):
+        checks += score_goal(expect["goal"], research, reply)
 
     return checks
 
@@ -369,7 +537,26 @@ class Harness:
                  or any(c["tool"] == "ask_user" and c["status"] == "ran" for c in trace)
                  or (bool(questions) and len(body) < 600))
         plan = copy.deepcopy(ss.get("agent_plan"))
+        # M5: the S20 research record as the turn left it — the goal-level
+        # checks are scored off this, and keeping it in the report makes a
+        # goal run re-readable without the agent.
+        research = copy.deepcopy(ss.get("research"))
+        if research:
+            # Which findings the report actually offered under each question.
+            # A finding is filed under one question but printed under any
+            # question whose words ask for that kind of evidence
+            # (_RESEARCH_TOPIC): the 1M17 contact step is filed under "which
+            # residues are in close proximity" and answers "how does erlotinib
+            # bind" as well. Taken from the agent, not reimplemented here, so
+            # the check cannot drift from what the reader sees.
+            try:
+                research["offered"] = {
+                    str(i): [f["step"] for f in self.app._question_findings(ss["research"], i)]
+                    for i in range(1, len(research.get("questions") or []) + 1)}
+            except Exception as e:                        # noqa: BLE001
+                research["offered_error"] = f"{type(e).__name__}: {e}"
         return {"prompt": prompt, "reply": reply, "asked": asked, "trace": trace, "plan": plan,
+                "research": research,
                 "critic": copy.deepcopy(ss.get("agent_critic", [])),
                 "seconds": round(time.monotonic() - t0, 2),
                 "llm_calls": self.llm_calls - n0}
@@ -453,6 +640,25 @@ def print_summary(results: list, skipped: list, groups: list):
         print(f"  latency/turn   median {statistics.median(secs):.1f}s, "
               f"max {max(secs):.1f}s")
         print(f"  llm calls      {sum(t['llm_calls'] for r in scored for t in r['turns'])}")
+    # M5: the goal-level rate, counted over the checks that read the research
+    # record. Printed only when a goal case ran, so the default run is
+    # unchanged. A case passes at goal level when every goal check of it
+    # passed — a turn-level failure in the same case does not count here.
+    goal_cases = [r for r in scored if any(c["check"].startswith("goal ") for c in r["checks"])]
+    if goal_cases:
+        gchecks = [c for r in goal_cases for c in r["checks"] if c["check"].startswith("goal ")]
+        passed = [r for r in goal_cases
+                  if all(c["passed"] for c in r["checks"] if c["check"].startswith("goal "))]
+        print("\n── Goal level (S20 research, M5) " + "─" * 32)
+        print(f"  goals          {len(passed):3d}/{len(goal_cases):<3d} "
+              f"{100 * len(passed) / len(goal_cases):5.1f}%")
+        print(f"  goal checks    {sum(c['passed'] for c in gchecks)}/{len(gchecks)}")
+        for r in goal_cases:
+            bad = [c for c in r["checks"] if c["check"].startswith("goal ") and not c["passed"]]
+            if bad:
+                print(f"  {r['id']:<30} " + "; ".join(
+                    f"{c['check']}: {c['detail']}" if c["detail"] else c["check"]
+                    for c in bad)[:120])
     broken = [r for r in results if r.get("preload_errors")]
     if broken:
         print(f"  preload failed {len(broken)}: " + ", ".join(r["id"] for r in broken))
@@ -506,6 +712,12 @@ def main():
     cases = load_cases(a.cases)
     if a.only:
         want = {w.strip() for w in a.only.split(",")}
+        # M5: asked for research, get the goal-level cases too (never in the
+        # default run, and never when another case file was named).
+        if a.cases == CASES and GOAL_CASES.exists():
+            extra = [c for c in load_cases(GOAL_CASES)
+                     if c["id"] not in {x["id"] for x in cases}]
+            cases += extra
         cases = [c for c in cases
                  if c["id"] in want or c["category"] in want or want & set(c["groups"])]
     if a.list:
@@ -571,7 +783,7 @@ def main():
                 r["turns"].append(tr)
                 turn_ok = True
                 for label, ok, detail in score(expect or {}, tr["trace"], tr["reply"], tr["asked"], tr.get("plan"),
-                                              tr.get("llm_calls")):
+                                              tr.get("llm_calls"), tr.get("research")):
                     r["checks"].append({"turn": i + 1, "check": label,
                                         "passed": ok, "detail": detail})
                     turn_ok = turn_ok and ok

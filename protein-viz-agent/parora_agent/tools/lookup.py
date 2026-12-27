@@ -125,6 +125,23 @@ def _hit_exactness(h: dict, q: str) -> int:
     return 3
 
 
+def open_structure_accession() -> str:
+    """
+    The UniProt accession of the open structure, from its DBREF records.
+
+    Only when the scene agrees on one: with several structures loaded, or
+    several accessions in the file, a lookup by name is the honest step
+    (resolve_protein asks). Used when a lookup tool is called with no name
+    and nothing has been looked up yet — "what is this protein?" right after
+    a load, where the file itself says which entry is meant.
+    """
+    entries = list(structures())
+    if len(entries) != 1:
+        return ""
+    accs = {a.split("-")[0] for r in chain_molecules(entries[0]) for a in r["uniprot"] if a}
+    return accs.pop() if len(accs) == 1 else ""
+
+
 def resolve_protein(name: str, organism: str = "human"):
     """
     Look a protein name up and remember the result for the Proteins panel.
@@ -241,7 +258,7 @@ def tool_protein_structures(name: str = "", method: str = "",
     """
     prof = state.protein_profile
     if name or prof is None:
-        prof, err = resolve_protein(name or state.protein_query)
+        prof, err = resolve_protein(name or state.protein_query or open_structure_accession())
         if err:
             return _fail(err)
     rows = pacc.filter_structures(
@@ -319,7 +336,7 @@ def tool_protein_function(name: str = "") -> ToolResult:
     """
     prof = state.protein_profile
     if name or prof is None:
-        prof, err = resolve_protein(name or state.protein_query)
+        prof, err = resolve_protein(name or state.protein_query or open_structure_accession())
         if err:
             return _fail(err)
     lines = [f"{prof['protein_name']} ({prof['accession']})"]

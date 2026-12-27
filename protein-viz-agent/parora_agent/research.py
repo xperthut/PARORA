@@ -68,11 +68,7 @@ def _research_accession() -> str:
     accessions in the file, and a lookup by name is the honest step (the
     specialist, or resolve_protein, asks).
     """
-    entries = list(structures())
-    if len(entries) != 1:
-        return ""
-    accs = {a.split("-")[0] for r in chain_molecules(entries[0]) for a in r["uniprot"] if a}
-    return accs.pop() if len(accs) == 1 else ""
+    return open_structure_accession()   # the same helper the lookup tools use
 
 
 # ── Is this a research goal? ─────────────────────────────────────────────────

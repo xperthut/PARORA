@@ -137,6 +137,7 @@ MEMORY_TOPICS = {
     "docking docked pose vina score ligand": {"dock_ligand"},
     "prediction predicted model esmfold plddt sequence": {"predict_structure"},
     "ddg stability destabilizing foldx rosetta": {"compute_ddg"},
+    "core buried burial interior packed accessibility rsa": {"find_buried_residues"},
     "literature paper papers pmid citation reference published": {"search_literature"},
     "protein function uniprot structures": {"find_protein", "protein_structures",
                                             "protein_function"},

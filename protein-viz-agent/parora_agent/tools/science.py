@@ -658,6 +658,85 @@ def tool_predict_structure(sequence: str = "", protein: str = "", name: str = ""
 
 # ── S14.4 Real ΔΔG (FoldX / Rosetta cartesian_ddg) ───────────────────────────
 
+# T2/D2: "which mutations destabilize this protein" is a scan. The positions
+# arrive as one string because that is how a tool call carries a list here, and
+# a chain is written "B/92", so "/" never separates two of them.
+DDG_SCAN_MAX = int(os.getenv("PARORA_DDG_SCAN_MAX", "8") or 8)
+_DDG_SPLIT = re.compile(r"\s*(?:[,;]|\s+and\s+)\s*", re.I)
+
+
+def _ddg_positions(residue: str) -> list:
+    """The positions a compute_ddg call names: one, or several for a scan."""
+    parts = [p.strip() for p in _DDG_SPLIT.split(str(residue or "").strip()) if p.strip()]
+    return list(dict.fromkeys(parts))
+
+
+def _ddg_scan(positions: list, mutant: str, wildtype: str, chain: str,
+              engine: str) -> ToolResult:
+    """
+    One ΔΔG per position, ranked — the answer to a "which mutations" question.
+
+    Capped: each call costs about 3 minutes, so beyond DDG_SCAN_MAX positions
+    the scan says how many of how many it computed rather than running for an
+    hour. A position that cannot be computed (no such residue, a chain the
+    call does not disambiguate) is reported as skipped, never asked about:
+    a scan that stops to ask is not a scan.
+    """
+    asked = len(positions)
+    use = positions[:max(1, DDG_SCAN_MAX)]
+    rows, skipped = [], []
+    for pos in use:
+        res = tool_compute_ddg(pos, mutant, wildtype, chain, engine)
+        if res.ok and res.data.get("ddg") is not None:
+            rows.append(res.data)
+        else:
+            why = ("it needs a chain and the call did not name one"
+                   if res.data.get("needs_user_choice") else str(res).split("\n")[0])
+            skipped.append(f"{pos} ({why[:120]})")
+    if not rows:
+        return _fail("No ΔΔG could be computed for any of the positions asked for: "
+                     + "; ".join(skipped[:5]) + ".",
+                     {"scanned": 0, "requested": asked, "skipped": skipped},
+                     hints=["predict_mutation_effect"])
+    rows.sort(key=lambda r: -r["ddg"])
+    entry = active_structure()
+    scope = (f"{len(rows)} of {asked} position(s) asked for"
+             + (f", capped at {DDG_SCAN_MAX} by the scan limit" if asked > len(use) else ""))
+    lines = [f"ΔΔG scan over {scope} in {entry['pdb_id']}, most destabilizing first "
+             f"(kcal/mol; positive = destabilizing):"]
+    lines += [f"  {r['mutation']} (chain {r['chain']}): {r['ddg']:+.2f} — {r['reading']}"
+              + (f"; {r['rsa']:.0%} relative solvent accessibility" if r.get("rsa") is not None
+                 else "")
+              for r in rows]
+    lines.append(f"Engine: {rows[0]['engine']}. Each position was computed on its own; "
+                 "combined mutations were not computed, and their effects are not additive "
+                 "in general.")
+    if skipped:
+        lines.append("Not computed: " + "; ".join(skipped[:5])
+                     + ("; …" if len(skipped) > 5 else "") + ".")
+    _how_to_read = (
+        f"How to read this: both engines are empirical predictors with a mean absolute error "
+        f"around {ddg.TYPICAL_ERROR:.0f} kcal/mol and correlation near 0.5-0.7 against "
+        "measured ΔΔG, so the ranking and the direction are far more trustworthy than any one "
+        f"number, and anything within ±{ddg.NOISE} kcal/mol of zero is noise. It is the "
+        "folding stability of this one structure — not activity, not binding, not expression, "
+        "and not a measurement.")
+    lines.append(_how_to_read)
+    worst = rows[0]
+    summary = (f"ΔΔG scan of {len(rows)}/{asked} position(s) in {entry['pdb_id']}: "
+               + ", ".join(f"{r['mutation']} {r['ddg']:+.2f}" for r in rows[:8])
+               + f" kcal/mol ({rows[0]['engine']}); most destabilizing "
+                 f"{worst['mutation']} {worst['ddg']:+.2f}")
+    data = {"model_prediction": True, "pdb_id": entry["pdb_id"], "scan": rows,
+            "scanned": len(rows), "requested": asked, "cap": DDG_SCAN_MAX,
+            "skipped": skipped, "engine": rows[0]["engine"],
+            "mutations": [r["mutation"] for r in rows],
+            "interpretation": [lines[0], _how_to_read],
+            "summary": summary}
+    return _ok("\n".join(lines), data,
+               hints=["score_conservation", "predict_mutation_effect"])
+
+
 def tool_compute_ddg(residue: str, mutant: str = "", wildtype: str = "", chain: str = "",
                      engine: str = "auto") -> ToolResult:
     """
@@ -671,9 +750,16 @@ def tool_compute_ddg(residue: str, mutant: str = "", wildtype: str = "", chain: 
     non-commercial use). Without one, PARORA's stability answer is its
     ESM-2 + burial proxy (predict_mutation_effect), which is NOT a ΔΔG.
 
+    Several positions may be given at once, separated by commas ("99, 133,
+    153" or "L99A, L133A, F153A"): the answer to "which mutations destabilize
+    it" is a scan over positions, not one measurement (T2/D2). Each position
+    is computed on its own and the results come back ranked, with how many of
+    the positions asked for were computed.
+
     Args:
         residue : Position, e.g. "92", "B/92", "HIS92", or a whole mutation
-                  "H92A" (then mutant/wildtype come from it).
+                  "H92A" (then mutant/wildtype come from it) — or several of
+                  either, comma-separated, for a scan.
         mutant  : Substituted amino acid ("A", "Ala", "alanine").
         wildtype: The residue the user says is there; checked against the file.
         chain   : Chain id; needed when several chains carry the position.
@@ -689,6 +775,12 @@ def tool_compute_ddg(residue: str, mutant: str = "", wildtype: str = "", chain: 
     if not ddg.available():
         return _fail(ddg.UNAVAILABLE, {"unavailable": "ddg"},
                      hints=["predict_mutation_effect"])
+
+    many = _ddg_positions(residue)
+    if len(many) > 1:
+        return _ddg_scan(many, mutant, wildtype, chain, engine)
+    if many:
+        residue = many[0]
 
     m = _MUTATION_TOKEN.match(residue or "")
     if m:

@@ -1244,6 +1244,15 @@ def _agent_turns(user_prompt: str, status, plan: dict | None, pending: dict | No
                 acc = _research_accession()
                 if acc:
                     step["recipe"], step["args"], step["args_force"] = "research", {"name": acc}, True
+            # S20 T2/D2: "which mutations destabilize it" is a scan over the
+            # positions the step it depends on produced, not the one position
+            # the drafter happened to name. Pinned here because those positions
+            # exist only once that step has run, inside this same phase.
+            if (step and plan.get("research") and name == "compute_ddg"
+                    and not step.get("args_force")):
+                scan = _research_scan_args(step, args)
+                if scan:
+                    step["recipe"], step["args"], step["args_force"] = "research", scan, True
             if step and step.get("recipe") and step.get("args"):
                 # S15: a recipe step's arg hints come from the user's words and
                 # the file; one the model left out is filled in (qwen2.5:14b

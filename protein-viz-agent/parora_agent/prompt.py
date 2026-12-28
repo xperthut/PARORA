@@ -41,6 +41,11 @@ TOOL_DISPATCH = {
 
     "bfactor_summary": lambda _: tool_bfactor_summary(),
 
+    "find_buried_residues": lambda a: tool_find_buried_residues(
+        chain=a.get("chain", ""),
+        max_residues=_safe_int(a.get("max_residues", 15), 15),
+    ),
+
     "detect_contacts": lambda a: tool_detect_contacts(
         a.get("sel1", "protein"),
         a.get("sel2", "protein"),

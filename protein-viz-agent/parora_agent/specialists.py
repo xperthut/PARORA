@@ -83,6 +83,7 @@ SPECIALISTS = {
                  "interactions, distances and angles, pockets, folds, structural "
                  "neighbours and superposition.",
         "tools": {"describe_structure", "summarize_chains", "list_residues", "bfactor_summary",
+                  "find_buried_residues",
                   "find_contacts", "find_interactions", "detect_salt_bridges",
                   "detect_hydrogen_bonds", "detect_contacts", "nearby_residues",
                   "measure_distance", "measure_angle", "measure_dihedral",
@@ -192,8 +193,10 @@ def _specialist_tools(role: str, plan: dict | None, task: str = "") -> list:
     """
     owned = set().union(*(SPECIALISTS[r]["tools"] for r in _roles(role)))
     want = set(SPECIALIST_SHARED)
+    named = set()
     for s in (plan or {}).get("steps", []):
-        want |= {t for t in (s.get("tool"), s.get("fix")) if t}
+        named |= {t for t in (s.get("tool"), s.get("fix")) if t}
+    want |= named
     if SPECIALIST_TOP_K <= 0:
         want |= owned
     else:
@@ -206,7 +209,10 @@ def _specialist_tools(role: str, plan: dict | None, task: str = "") -> list:
         ranked = [n for n, sc in sorted(words.items(), key=lambda kv: -kv[1])
                   if sc > 0 and n in owned]
         want |= set(ranked[:SPECIALIST_TOP_K])
-    want -= _UNRANKED
+    # The unranked tools (the recipe pair, find_buried_residues) are kept out of
+    # the ranker, not out of a plan: a step that names one must still be offered
+    # it, or the step cannot run at all (T1/D1).
+    want -= (_UNRANKED - named)
     return [n for n in _SCHEMA_BY_NAME if n in want]
 
 

@@ -104,6 +104,9 @@ NUMBER_GATE_EXEMPT = {
     # compute_ddg is deliberately NOT here — its residue number is exactly
     # what the gate is for.
     "dock_ligand", "predict_structure", "search_literature", "score_conservation",
+    # T1/D1: a chain, a count and an RSA cut-off — no residue selection, and
+    # the positions it reports are the ones it measured, not ones it was given.
+    "find_buried_residues",
     # S15: a recipe's name, phrase and description are free text.
     "save_recipe",
 }

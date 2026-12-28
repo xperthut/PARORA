@@ -79,6 +79,9 @@ PARALLEL_TOOLS = {"find_pockets", "find_structural_neighbors", "describe_fold",
                   "predict_mutation_effect", "protein_function", "protein_structures",
                   "detect_salt_bridges", "detect_hydrogen_bonds", "bfactor_summary",
                   "summarize_chains",
+                  # T1/D1: burial is a read of the file's own coordinates
+                  # (Shrake-Rupley in Python, ~0.3 s on 164 residues).
+                  "find_buried_residues",
                   # S14: Europe PMC over HTTP, and a ΔΔG engine in its own
                   # process. score_conservation colours the viewer, dock_ligand
                   # and predict_structure write files and add a structure, so

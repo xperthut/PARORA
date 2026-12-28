@@ -207,10 +207,111 @@ def _research_drop(phases: list, drop) -> list:
 # phase (and the run) down with it. Nothing here identifies "the core" on its
 # own — conservation grades, contacts and pockets are what name positions —
 # so such a step is moved after one of those and made to depend on it.
+#
+# T1/D1: find_buried_residues now identifies the core by burial, and leads the
+# source list — it is the only one of these that answers "which positions are
+# in the core", and a core goal that plans nothing of the kind has a burial
+# step inserted in code (_research_core_step).
 _POSITION_TOOLS = {"predict_mutation_effect", "compute_ddg"}
-_POSITION_SOURCES = ("score_conservation", "find_contacts", "find_interactions",
-                     "nearby_residues", "find_pockets", "bfactor_summary",
-                     "list_residues", "describe_structure")
+_POSITION_SOURCES = ("find_buried_residues", "score_conservation", "find_contacts",
+                     "find_interactions", "nearby_residues", "find_pockets",
+                     "bfactor_summary", "list_residues", "describe_structure")
+
+# A goal (or a step) that says "the core" and means buried positions. "core"
+# also names a protein domain in words the goal may use ("the core domain"),
+# which is a region, not a burial question — excluded.
+_CORE_WORD = re.compile(r"\bcore\b(?!\s+(?:domain|promoter|particle|complex|histone))|"
+                        r"\bburied\b|\bburial\b|\binterior\b|\bdeeply packed\b", re.I)
+
+
+def _research_burial(phases: list, goal: str) -> list:
+    """
+    Make a "core" goal measure burial (T1/D1).
+
+    Two edits, both in code because the drafter gets it wrong every run: a
+    step whose own goal says "the core" but whose tool reads contacts or lists
+    residues is retooled to find_buried_residues (2LZM ran
+    find_contacts(target='core'), which failed and asked the user which
+    residues the core is), and a core goal with a position-needing step but no
+    burial step at all has one inserted before it. Returns the flat step list.
+    """
+    flat = [s for ph in phases for s in ph["steps"]]
+    if not _CORE_WORD.search(goal) and not any(_CORE_WORD.search(s["goal"]) for s in flat):
+        return flat
+    for s in flat:
+        if (s["tool"] in _BURIAL_MISTAKES and _CORE_WORD.search(s["goal"])
+                and not re.search(r"\d", re.sub(r"\b\d[A-Za-z0-9]{3}\b", " ", s["goal"]))):
+            _log(f"🔬 Step {s['n']} names the core: {s['tool']} → find_buried_residues")
+            s["tool"] = "find_buried_residues"
+            s.pop("args", None)
+            s.pop("args_force", None)
+    if any(s["tool"] == "find_buried_residues" for s in flat):
+        return flat
+    need = next((s for s in flat if s["tool"] in _POSITION_TOOLS), None)
+    if need is None:
+        return flat
+    step = {"n": max(s["n"] for s in flat) + 1,
+            "goal": "Identify the buried (core) positions by solvent accessibility",
+            "tool": "find_buried_residues", "deps": [], "question": need["question"],
+            "optional": False, "status": "pending", "note": ""}
+    for ph in phases:
+        if need in ph["steps"]:
+            ph["steps"].insert(ph["steps"].index(need), step)
+            break
+    _log("🔬 Added a burial step — the goal asks about the core and nothing measured it")
+    return [s for ph in phases for s in ph["steps"]]
+
+
+# ── D4: the confidence of a prediction is the prediction's own number ────────
+# Goal 5's third step, "assess the confidence of the fold prediction", was
+# planned as `search_literature` and printed five unrelated papers (whole-slide
+# imaging, brain charts) as the evidence under the confidence question, while
+# mean pLDDT 61.0 and pTM 0.412 sat in step 1's own output. No tool here
+# assesses a prediction's confidence: the predictor reports it, and T3 already
+# prints that wording verbatim as the answer.
+_CONFIDENCE_GOAL = re.compile(
+    r"\bconfiden(?:ce|t)\b|\bplddt\b|\bptm\b|\breliab(?:le|ility)\b|\bmodel qualit|"
+    r"\bhow (?:good|accurate|trustworthy)\b|\btrustworth", re.I)
+_CONFIDENCE_SOURCE = {"predict_structure"}
+
+
+def _research_confidence(phases: list, flat: list) -> list:
+    """
+    Neutralise a step that asks how confident a prediction is (D4).
+
+    Only when the plan actually predicts a structure: then the answer is that
+    step's own pLDDT and pTM, so this step runs no tool at all rather than
+    searching Europe PMC for the words of the question. It keeps its question
+    tag, so the question is still answered — from the prediction's evidence
+    (_RESEARCH_TOPIC) in the predictor's own words (_VERBATIM_TOPIC).
+    """
+    if not any(s["tool"] in _CONFIDENCE_SOURCE for s in flat):
+        return flat
+    for s in flat:
+        if (s["tool"] and s["tool"] not in _CONFIDENCE_SOURCE
+                and _CONFIDENCE_GOAL.search(s["goal"])
+                and not _RESEARCH_NUMBERS_OWN.search(s["goal"])):
+            _log(f"🔬 Step {s['n']} asks the prediction's own confidence: dropped "
+                 f"`{s['tool']}` — ESMFold reports pLDDT and pTM itself")
+            s["tool"], s["status"] = "", "done"
+            s["note"] = "answered by the prediction's own pLDDT and pTM"
+            for key in ("args", "args_force", "recipe"):
+                s.pop(key, None)
+    return flat
+
+
+# A confidence step that is really a different measurement ("check the
+# confidence of the docking pose by redocking"): it names its own method, so it
+# is not the prediction's self-reported number and stays as planned.
+_RESEARCH_NUMBERS_OWN = re.compile(
+    r"\bredock|\brmsd\b|\bexperimental\b|\bcompare with\b|\bvalidate against\b", re.I)
+
+
+# Tools the drafter reaches for when it means "the core": each of them needs a
+# position or a selection, so each of them fails on the word itself.
+_BURIAL_MISTAKES = {"find_contacts", "nearby_residues", "detect_contacts", "select_within",
+                    "find_interactions", "list_residues", "select", "find_pockets",
+                    "bfactor_summary"}
 
 
 def _research_order(phases: list) -> list:
@@ -248,6 +349,93 @@ def _research_order(phases: list) -> list:
     for s in flat:                       # a dependency can only point backwards
         s["deps"] = [d for d in s["deps"] if d < s["n"]]
     return flat
+
+
+# ── T2/D2: a "which mutations" goal scans positions, not one ─────────────────
+# Goal 2 evaluated exactly one mutation, E45A, because that is the position the
+# plan drafter happened to name. A question about WHICH mutations destabilize a
+# protein is a scan over the positions its dependency produced, capped by what
+# is left of the run's budget — compute_ddg costs about three minutes a call.
+
+_SCAN_GOAL = re.compile(
+    r"\bwhich\s+(?:\w+\s+){0,3}(?:mutations?|substitutions?|residues?|positions?)\b|"
+    r"\bwhat\s+(?:\w+\s+){0,3}mutations?\b|\bmutations?\s+(?:would|could|might|will)\b|"
+    r"\bscan\b|\bmost destabili", re.I)
+
+
+def _positions_of(fact: dict) -> list:
+    """
+    The positions a finished step named, as compute_ddg arguments.
+
+    The burial step knows each position's wild-type residue, so its positions
+    come out as whole mutations (L99A) — which compute_ddg then checks against
+    the file, so a mis-read position fails instead of being computed for the
+    wrong residue. Alanine, the convention for a stability scan; an alanine is
+    scanned to glycine, because A→A is not a substitution.
+    """
+    data = fact.get("data") if isinstance(fact.get("data"), dict) else {}
+    if fact.get("tool") == "find_buried_residues":
+        return [f"{r['one']}{r['resseq']}{r.get('icode') or ''}"
+                f"{'G' if r['one'] == 'A' else 'A'}"
+                for r in (data.get("residues") or []) if r.get("core")]
+    if fact.get("tool") == "score_conservation":
+        out = []
+        for r in (data.get("most_conserved") or []):
+            m = re.search(r"\d+", str(r.get("residue") or ""))
+            if m:
+                out.append(m.group())
+        return out
+    # Contacts, pockets and residue lists: numbers are all they carry.
+    text = " ".join(str(data.get(k) or "") for k in ("summary", "positions", "residues"))
+    return list(dict.fromkeys(re.findall(r"(?<![\w.])(\d{1,4})(?![\w.])", text)))
+
+
+def _research_scan_args(step: dict, args: dict) -> dict:
+    """
+    compute_ddg's arguments for a scan, or {} — read by loop.py at call time.
+
+    At call time, not at draft time: the positions come from the step this one
+    depends on, which has run by then — in this phase or an earlier one of the
+    same plan ("name the core" is usually a survey phase). The cap is what the
+    budget can still pay for, so a truncated scan is bounded by the run the
+    user approved rather than by luck.
+    """
+    rec = state.get("research")
+    if not rec or step.get("tool") != "compute_ddg":
+        return {}
+    if not (_SCAN_GOAL.search(rec.get("goal") or "")
+            or any(_SCAN_GOAL.search(q) for q in rec.get("questions") or [])):
+        return {}
+    # Every phase of this run, not only this one: _research_phase gives each
+    # phase its own request number, and the step that names the positions
+    # ("which residues are the core") is normally a phase ahead of the ΔΔG
+    # step that scans them. Facts from before the plan started are excluded.
+    since = rec.get("request_no", 0)
+    sources = [f for f in state.get("facts") or []
+               if f.get("request", 0) >= since and f.get("tool") in _POSITION_SOURCES]
+    eligible: list = []
+    # How many positions were eligible, which is not how many the source listed:
+    # find_buried_residues reports its most buried rows and counts the rest, and
+    # "8 of 15" would hide the other 29 buried positions of 2LZM.
+    total = 0
+    for f in sources:
+        eligible += [p for p in _positions_of(f) if p not in eligible]
+        data = f.get("data") if isinstance(f.get("data"), dict) else {}
+        total += int(data.get("buried") or 0)
+    if len(eligible) < 2:
+        return {}
+    total = max(total, len(eligible))
+    left = max(0.0, rec["budget_s"] - rec["spent_s"])
+    affordable = int(left // _STEP_SECONDS["compute_ddg"])
+    cap = max(1, min(DDG_SCAN_MAX, affordable or 1))
+    use = eligible[:cap]
+    step["scan"] = {"scanned": len(use), "eligible": total, "cap": cap,
+                    "source": ", ".join(dict.fromkeys(f["tool"] for f in sources))}
+    _log(f"🔬 ΔΔG scan: {len(use)} of {total} eligible position(s) "
+         f"(cap {cap}) from {step['scan']['source']}")
+    return {"residue": ", ".join(use),
+            "mutant": "" if any(re.search(r"[A-Za-z]\d+[A-Za-z]", p) for p in use)
+                      else (args.get("mutant") or "A")}
 
 
 # A literature topic out of a step's goal: what to search, not how the plan
@@ -296,6 +484,9 @@ def _research_draft(goal: str, note: str = "") -> dict | None:
     1CRN_fold.txt, which no tool here writes.
     Returns the plan record, or None when the call failed or found no steps.
     """
+    # D1: is this goal about the core? It decides whether the burial tool and
+    # its rule are in this drafting prompt at all.
+    core_goal = bool(_CORE_WORD.search(goal))
     system = (
         "You plan a protein-structure investigation before any tool runs. The user gives a "
         "GOAL, not steps. Return JSON {\"title\", \"questions\": [...], \"phases\": "
@@ -318,9 +509,28 @@ def _research_draft(goal: str, note: str = "") -> dict | None:
         "a step whose tool needs a position or a named mutation (predict_mutation_effect, "
         "compute_ddg) must come AFTER, and depend on, a step that names those positions "
         "from the structure (score_conservation, find_contacts, find_pockets) unless the "
-        "goal itself names them — \"the core\" is not a position any tool here can read; "
+        "goal itself names them"
+        # The burial tool and its rule reach the drafter only for a goal that
+        # asks about the core (D1). Offered to every goal, qwen2.5:14b invented
+        # a question of its own — "which residues are buried in 1CRN?" — on a
+        # goal about what 1CRN is and how its fold is held together, and spent
+        # a step of the plan answering it (research-goal-approve,
+        # research-done-go-on). Every other goal's drafting prompt is therefore
+        # byte-identical to before D1, as rule 5 asks.
+        + (" — for \"the core\", \"buried\" or \"interior\" positions that step is "
+           "`find_buried_residues`, which measures each residue's solvent accessibility; "
+           "contacts, pockets and residue lists cannot read the word \"core\" and fail on it"
+           if core_goal else
+           # Byte-identical to the pre-D1 wording for every other goal.
+           " — \"the core\" is not a position any tool here can read") + "; "
         "for how much a mutation changes fold stability use `compute_ddg` when it is "
         "available below, and `predict_mutation_effect` only as a sequence proxy; "
+        # Not a rule about the confidence question: told to plan no step for it,
+        # qwen2.5:14b dropped the QUESTION as well ("how confident is the model"
+        # vanished from the card), and a question the user asked must still be
+        # answered. The step is neutralised in code instead
+        # (_research_confidence), which keeps the question and answers it from
+        # the prediction's own pLDDT and pTM.
         "a question about drug resistance, selectivity or affinity is not answered by "
         "geometry or by a stability score — plan `search_literature` (and "
         "`score_conservation` where a position's tolerance matters) for it, or the run "
@@ -329,7 +539,7 @@ def _research_draft(goal: str, note: str = "") -> dict | None:
         "literature claim as fact, or a step whose backend is missing. A structure already "
         "in the Scene needs NO load step; when a load is needed, give the PDB id to "
         "`fetch_structure`, never a protein name to `load_protein`.")
-    user = (f"{_state_block()}\n\nTools:\n{_tool_catalog()}\n\nBackends:\n"
+    user = (f"{_state_block()}\n\nTools:\n{_tool_catalog(burial=core_goal)}\n\nBackends:\n"
             f"{_research_backends()}\n\nGoal: {goal}"
             + (f"\n\nThe user asked to change the previous draft: {note}" if note else ""))
     try:
@@ -473,6 +683,10 @@ def _research_draft(goal: str, note: str = "") -> dict | None:
         if s["tool"] in WHOLE_STRUCTURE_TOOLS:
             s["deps"] = [d for d in s["deps"]
                          if by_n.get(d, {}).get("tool") not in WHOLE_STRUCTURE_TOOLS]
+    # "The core" is burial, measured, not the contacts of residue 1 (T1/D1).
+    flat = _research_burial(phases, goal)
+    # A prediction's confidence is the prediction's own number, not a search (D4).
+    flat = _research_confidence(phases, flat)
     # A step that needs a position goes after the step that names one.
     flat = _research_order(phases)
     # A literature step searches a topic, not the plan's reasoning: the
@@ -713,6 +927,58 @@ def _research_resume(status=None):
     return _research_run(rec, status)
 
 
+# ── D3: a plan with a background job waits for it ────────────────────────────
+# Goal 4 wrote its report while the 10 ps MD job was still at "equil 62%", so
+# both questions the goal exists to answer ended "the trajectory analysis has
+# not been completed". The refusal was right; what was missing is the waiting.
+# How long a research run may sit on a queued job before it reports without it.
+RESEARCH_JOB_WAIT_S = float(os.getenv("PARORA_RESEARCH_JOB_WAIT", "2700") or 2700)
+_JOB_POLL_S = 5.0
+# Steps that have nothing to read until a job is finished.
+_JOB_RESULT_TOOLS = {"analyze_trajectory"}
+
+
+def _research_jobs(rec: dict) -> list:
+    """This run's jobs that are still queued or running."""
+    ids = list(dict.fromkeys(j for f in rec["findings"] for j in (f.get("jobs") or [])))
+    live = []
+    for jid in ids:
+        job = jobs.status(jid)
+        if job and job.get("status") in ("queued", "running"):
+            live.append(job)
+    return live
+
+
+def _research_wait_jobs(rec: dict, status=None) -> list:
+    """
+    Block until this run's jobs finish, or the wait cap runs out.
+
+    Returns the jobs still unfinished when it gives up — named in the report,
+    once, as what the report was written without.
+    """
+    live = _research_jobs(rec)
+    if not live:
+        return []
+    waited = 0.0
+    _log(f"🔬 Waiting for {len(live)} job(s) before going on: "
+         + ", ".join(j["id"] for j in live))
+    while live and waited < RESEARCH_JOB_WAIT_S:
+        j = live[0]
+        eta = (j.get("progress") or {}).get("eta_s")
+        _progress(status, f"Waiting for {j['id']} ({(j.get('progress') or {}).get('stage') or j['status']}"
+                          + (f", ~{md_run.human_time(eta)} left" if eta else "") + ")…")
+        time.sleep(_JOB_POLL_S)
+        waited += _JOB_POLL_S
+        live = _research_jobs(rec)
+    if live:
+        _log(f"🔬 Gave up waiting after {md_run.human_time(waited)}: "
+             + ", ".join(f"{j['id']} ({j['status']})" for j in live), logging.WARNING)
+    else:
+        _log(f"🔬 Jobs finished after {md_run.human_time(waited)}")
+    rec["job_wait_s"] = rec.get("job_wait_s", 0.0) + waited
+    return live
+
+
 def _research_phase_plan(rec: dict, ph: dict) -> dict:
     """One phase as an S6 plan: its steps, with the done ones of earlier phases."""
     # "request" is the phase's task, the text a tool's question records as its
@@ -776,6 +1042,14 @@ def _research_run(rec: dict, status=None) -> str:
                 f"{len(rec['phases']) - rec['phase']} phase(s) left. Keep going?",
                 [{"label": "Keep going", "meaning": "continue the research plan"},
                  {"label": "Stop here", "meaning": "stop and report what is done"}])
+        # D3: a step that reads a job's results waits for that job. The budget
+        # clock stops while it waits — the wait is the machine's, not the
+        # plan's, and charging it would ask the user to approve an overrun the
+        # plan did not cause.
+        if any(s["tool"] in _JOB_RESULT_TOOLS for s in todo) and _research_jobs(rec):
+            t_wait = time.monotonic()
+            rec["jobs_unfinished"] = [j["id"] for j in _research_wait_jobs(rec, status)]
+            t_all += time.monotonic() - t_wait
         _progress(status, f"Phase {rec['phase'] + 1} of {len(rec['phases'])}: {ph['name']}…")
         _status_phases(status, rec)                       # S21
         _log(f"🔬 Phase {rec['phase'] + 1}/{len(rec['phases'])}: {ph['name']}")
@@ -792,6 +1066,25 @@ def _research_run(rec: dict, status=None) -> str:
             state.research = rec
             _log("🔬 Paused — a tool asked the user")
             return f"{clarification_text()}\n\n{_research_progress(rec)}"
+        # D3: a step that reads a job's results and did not get them because
+        # the job was still queued — the model calls analyze_trajectory in the
+        # same batch as run_simulation, so the step fails on a job seconds old.
+        # Wait for the job, then take that step again. Once per phase, and the
+        # stale finding goes with it or the retry's result is never filed.
+        waiting = [s for s in ph["steps"] if s["tool"] in _JOB_RESULT_TOOLS
+                   and s["status"] != "done"]
+        if waiting and not ph.get("job_retried") and _research_jobs(rec):
+            ph["job_retried"] = True
+            t_wait = time.monotonic()
+            rec["jobs_unfinished"] = [j["id"] for j in _research_wait_jobs(rec, status)]
+            t_all += time.monotonic() - t_wait
+            if not rec["jobs_unfinished"]:
+                for s in waiting:
+                    s["status"], s["note"] = "pending", ""
+                    rec["findings"] = [f for f in rec["findings"] if f["step"] != s["n"]]
+                _log(f"🔬 Jobs are done — taking {len(waiting)} step(s) of "
+                     f"“{ph['name']}” again")
+                continue
         if all(s["status"] == "failed" for s in todo):
             rec["spent_s"] += time.monotonic() - t_all
             _log(f"🔬 Phase {ph['name']} failed entirely — asking", logging.WARNING)
@@ -936,13 +1229,45 @@ def _research_keep_findings(rec: dict, ph: dict) -> None:
         # Every call of the step, not the last: 2LZM's ΔΔG step ran L99A,
         # L133A and F153A and the report quoted F153A alone.
         gists = list(dict.fromkeys(_research_gist(f) for f in mine))
+        # T2/D2: a scan that was cut short must never read as a complete one,
+        # in the evidence the findings call sees or in the report's own lines.
+        scan = s.get("scan")
+        scan_line = ""
+        if scan and mine:
+            scan_line = (
+                f"Scanned {scan['scanned']} of {scan['eligible']} eligible position(s) "
+                f"(from {scan['source']}), capped at {scan['cap']} by the run's remaining "
+                "budget — the positions not scanned are unmeasured, not unaffected.")
+            gists.append(scan_line)
+        # Two steps of one plan can be the same call — the 1CRN MD goal planned
+        # analyze_trajectory twice, once per question, and the loop skipped the
+        # second as a duplicate. Its question was then reported with no answered
+        # evidence under it although the numbers were in hand, so a step skipped
+        # with that call's own facts is filed as done, saying whose call it is.
+        status, note = s["status"], s["note"]
+        if status == "skipped" and mine:
+            twin = next((f["step"] for f in rec["findings"]
+                         if f["tool"] == s["tool"] and f["status"] == "done"), None)
+            status = "done"
+            note = (f"the same call as step {twin}" if twin
+                    else "the same call another step of this plan made")
+            # The plan checklist says the same thing the report's evidence does.
+            s["status"], s["note"] = status, note
         rec["findings"].append({
             "step": s["n"], "phase": ph["name"], "question": s["question"],
-            "goal": s["goal"], "tool": s["tool"], "status": s["status"],
-            "note": s["note"],
+            "goal": s["goal"], "tool": s["tool"], "status": status,
+            "note": note,
             "fact": ", ".join(f["id"] for f in mine),
             "evidence": " | ".join(gists) if mine else s["note"],
+            # T2/D2: the report clips a finding's evidence to 600 characters,
+            # and the scan sentence is the last gist of a scan step — so it is
+            # kept as its own field and printed on its own line, never clipped.
+            "scan": scan_line,
             "files": list(dict.fromkeys(p for f in mine for p in f["files"])),
+            # D3: the jobs this run queued, so the report can wait for them
+            # rather than being written over a trajectory that does not exist.
+            "jobs": [str(f["data"].get("job_id")) for f in mine
+                     if isinstance(f.get("data"), dict) and f["data"].get("job_id")],
             # The tool's own wording for what its number means (T3), kept per
             # finding so the report can print it verbatim.
             "interpretation": list(dict.fromkeys(t for f in mine for t in _interpretation(f))),
@@ -992,7 +1317,10 @@ _GEOMETRY_EVIDENCE = {"find_contacts", "nearby_residues", "detect_contacts",
                       "find_interactions", "detect_hydrogen_bonds",
                       "detect_salt_bridges", "select_within", "measure_distance",
                       "measure_angle", "measure_dihedral", "describe_structure",
-                      "summarize_chains"}
+                      "summarize_chains",
+                      # Burial is measured on the coordinates, like a contact
+                      # or a distance, and leads a score for the same reason.
+                      "find_buried_residues"}
 _SCORE_EVIDENCE = {"dock_ligand", "predict_mutation_effect", "compute_ddg",
                    "find_pockets"}
 
@@ -1045,6 +1373,10 @@ _RESEARCH_TOPIC = [
                 r"\bresidues?\b|\bpose\b|\bh-?bond|\bhydrogen bond", re.I)),
     ({"score_conservation"}, re.compile(r"\bconserv|\bvariab|\btolerat", re.I)),
     ({"compute_ddg"}, re.compile(r"ΔΔG|\bddg\b|\bstabilit|\bdestabili", re.I)),
+    # T1/D1: which positions the core is, for a question that asks about it.
+    ({"find_buried_residues"},
+     re.compile(r"\bcore\b|\bburied\b|\bburial\b|\binterior\b|\bpacked\b|"
+                r"solvent accessib|\bexposed\b", re.I)),
     ({"predict_mutation_effect"}, re.compile(r"\bmutation|\bsubstitut|\btolerat", re.I)),
     ({"dock_ligand"}, re.compile(r"\bdock|\bpose\b|\bbinds?\b|\bbinding\b", re.I)),
     ({"find_pockets"}, re.compile(r"\bpocket|\bbinding site|\bdrugg", re.I)),
@@ -1289,6 +1621,8 @@ def _research_report(rec: dict, status=None) -> str:
                     f" (step {f['step']}, also evidence for Q{f['question']})"
                     if f["question"] else f" (step {f['step']})")
             lines.append(f"  {mark} {f['goal']}{also} — {f['evidence'][:600] or f['status']}")
+            if f.get("scan"):
+                lines.append(f"  _{f['scan']}_")
         if a and a["unsupported"]:
             lines.append("  _Not found in the evidence: " + ", ".join(a["unsupported"])
                          + " — treat with caution._")
@@ -1301,6 +1635,16 @@ def _research_report(rec: dict, status=None) -> str:
     files = sorted({p for f in rec["findings"] for p in f["files"]})
     if files:
         lines += ["**Files written:** " + ", ".join(Path(p).name for p in files[:12]), ""]
+    # D3: a job still running when the report is written is said once, plainly,
+    # with what to do about it — the alternative is two answers that both end
+    # "the trajectory analysis has not been completed" and no reason given.
+    running = _research_jobs(rec)
+    if running:
+        lines += ["**Still running:** " + ", ".join(
+            f"{j['id']} ({(j.get('progress') or {}).get('stage') or j['status']})"
+            for j in running)
+            + " — this report is written without it. Ask for the trajectory analysis "
+              "again once that job finishes, and the answers above can be completed.", ""]
     limits = _research_limits(rec)
     if limits:
         lines += ["**Limits of this evidence**"] + [f"- {t}" for t in limits] + [""]

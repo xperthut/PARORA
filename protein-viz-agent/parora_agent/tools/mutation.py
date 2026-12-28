@@ -333,6 +333,181 @@ def _residue_rsa(path: str, chain: str, resseq: int, icode: str = "", cover: str
     return min(area / _MAX_ASA[one], 1.0)
 
 
+# ── T1/D1: the core, defined by burial ───────────────────────────────────────
+# "The core" was approximated by running find_contacts around residue 1, which
+# is not the core: on 2LZM the step ran as find_contacts(target='core'), failed,
+# and asked the user which residues to treat as the core. A core residue is a
+# buried one, and burial is computable here with no backend at all — the same
+# Shrake-Rupley pass _residue_rsa does for one position, run once over every
+# residue of the file.
+
+# RSA cut-offs, the ones _stability_estimate_proxy and compute_ddg already use.
+BURIED_RSA = 0.10
+EXPOSED_RSA = 0.30
+_SASA_DOTS = 100
+
+
+def _burial_profile(path: str, chain: str = "", cover: str = "all") -> list:
+    """
+    Relative solvent accessibility (0-1) of every observed amino acid, in one
+    pass — the per-residue form of _residue_rsa, which this reuses the method
+    and the radii of (Shrake-Rupley, 1.4 Å probe, first model, heavy atoms,
+    water never counting). Stdlib only: a neighbour grid keeps it to the atoms
+    that can actually bury a residue.
+
+    Returns [{chain, resseq, icode, resname, one, rsa}, …], buried first.
+    """
+    want = (chain or "").strip().upper().replace("CHAIN", "").strip()
+    atoms, residues = [], {}
+    with open(path, errors="replace") as fh:
+        for line in fh:
+            if line.startswith("ENDMDL"):
+                break
+            if not line.startswith(("ATOM  ", "HETATM")) or line[16] not in " A":
+                continue
+            resname = line[17:20].strip()
+            if resname in ("HOH", "WAT", "DOD"):
+                continue
+            if cover != "all" and line.startswith("HETATM"):
+                continue
+            ch = line[21].strip() or "_"
+            if cover == "chain" and want and ch != want:
+                continue
+            el = (line[76:78].strip() or line[12:16].strip()[:1]).upper()
+            if el in ("H", "D"):
+                continue
+            try:
+                xyz = tuple(float(line[c:c + 8]) for c in (30, 38, 46))
+                key = (ch, int(line[22:26]), line[26].strip())
+            except ValueError:
+                continue
+            atom = (xyz, _VDW.get(el, 1.8) + 1.4)
+            index = len(atoms)
+            atoms.append(atom)
+            if line.startswith("ATOM  ") and (not want or ch == want):
+                one = squ.one_letter(resname)
+                if one in _MAX_ASA:
+                    residues.setdefault(key, {"chain": ch, "resseq": key[1], "icode": key[2],
+                                              "resname": resname, "one": one,
+                                              "atoms": []})["atoms"].append(index)
+    if not residues:
+        return []
+    # A neighbour grid, so each atom is tested against the atoms that can touch
+    # it rather than against the whole file (164 residues of 2LZM: ~0.5 s).
+    cell = 8.0
+    grid: dict = {}
+    for i, (xyz, _r) in enumerate(atoms):
+        grid.setdefault(tuple(int(c // cell) for c in xyz), []).append(i)
+    dots = [(math.cos(2.39996 * i) * math.sqrt(1 - z * z),
+             math.sin(2.39996 * i) * math.sqrt(1 - z * z), z)
+            for i, z in ((i, 1 - (2 * i + 1) / _SASA_DOTS) for i in range(_SASA_DOTS))]
+    out = []
+    for key, res in residues.items():
+        area = 0.0
+        for i in res["atoms"]:
+            c, r = atoms[i]
+            home = tuple(int(x // cell) for x in c)
+            near = [j for dx in (-1, 0, 1) for dy in (-1, 0, 1) for dz in (-1, 0, 1)
+                    for j in grid.get((home[0] + dx, home[1] + dy, home[2] + dz), ())
+                    if j != i]
+            others = [atoms[j] for j in near if math.dist(atoms[j][0], c) < r + atoms[j][1]]
+            free = sum(1 for d in dots
+                       if not any(math.dist((c[0] + r * d[0], c[1] + r * d[1], c[2] + r * d[2]),
+                                            o[0]) < o[1] for o in others))
+            area += 4 * math.pi * r * r * free / _SASA_DOTS
+        out.append({k: res[k] for k in ("chain", "resseq", "icode", "resname", "one")}
+                   | {"rsa": min(area / _MAX_ASA[res["one"]], 1.0)})
+    return sorted(out, key=lambda r: (r["rsa"], r["chain"], r["resseq"]))
+
+
+def tool_find_buried_residues(chain: str = "", max_residues: int = 15,
+                              cutoff: float = BURIED_RSA) -> ToolResult:
+    """
+    Name the buried (core) residues of the loaded structure — the positions a
+    question about "the core" is asking about.
+
+    Method: relative solvent accessibility per residue (Shrake-Rupley with a
+    1.4 Å probe over this file's heavy atoms, divided by the residue type's
+    theoretical maximum, Tien et al. 2013). Buried means RSA at or below the
+    cut-off; the measurement is of this structure, not of the fold in
+    general, and it needs no external backend. A position buried only because
+    another chain or a bound ligand covers it is an interface or a ligand
+    site, not core packing, and is reported as such rather than as core.
+
+    Args:
+        chain       : Chain id; every protein chain when empty.
+        max_residues: How many of the most buried positions to list.
+        cutoff      : RSA at or below which a residue counts as buried (0-1).
+
+    Returns:
+        The buried positions, most buried first, with their RSA — the input
+        for compute_ddg or predict_mutation_effect at core positions.
+    """
+    entry = active_structure()
+    if not entry:
+        return _fail(NO_STRUCTURE)
+    want = (chain or "").strip().upper().replace("CHAIN", "").strip()
+    cut = min(max(_num(cutoff, BURIED_RSA), 0.0), 1.0)
+    limit = max(1, min(_safe_int(max_residues, 15), 60))
+    with rt.spinner("Measuring per-residue burial…"):
+        profile = _burial_profile(entry["path"], want)
+    if not profile:
+        return _fail(f"No observed amino acid to measure in {entry['pdb_id']}"
+                     + (f" chain {want}" if want else "")
+                     + ". Burial is computed over protein residues only.")
+    buried = [r for r in profile if r["rsa"] <= cut]
+    shown = buried[:limit]
+    # Buried by its own fold, or only by a partner chain or a bound ligand:
+    # the second is an interface or a cofactor site, and calling it "the core"
+    # is the mistake this tool exists to stop (proximal His92 of hemoglobin is
+    # 0% accessible because the heme covers it).
+    covered = []
+    for r in shown:
+        own = _residue_rsa(entry["path"], r["chain"], r["resseq"], r["icode"], cover="chain")
+        prot = _residue_rsa(entry["path"], r["chain"], r["resseq"], r["icode"], cover="protein")
+        r["own_chain_rsa"] = None if own is None else round(own, 3)
+        r["core"] = own is None or own <= cut
+        if not r["core"]:
+            by = ("a bound ligand/cofactor" if prot is not None and prot - r["rsa"] >= 0.10
+                  else "another chain (an interface)")
+            r["covered_by"] = by
+            covered.append(f"{r['one']}{r['resseq']}{r['icode']} ({by}, {own:.0%} accessible "
+                           "in its own chain alone)")
+    core = [r for r in shown if r["core"]]
+    label = lambda r: f"{r['one']}{r['resseq']}{r['icode']}" + (
+        f" (chain {r['chain']})" if not want and len({x['chain'] for x in profile}) > 1 else "")
+    lines = [f"Buried (core) residues of {entry['pdb_id']}"
+             + (f" chain {want}" if want else "")
+             + f": {len(buried)} of {len(profile)} observed amino acids are at or below "
+               f"{cut:.0%} relative solvent accessibility.",
+             f"Most buried {len(shown)} (RSA, lowest first): "
+             + ", ".join(f"{label(r)} {r['rsa']:.0%}" for r in shown) + ".",
+             "Method: Shrake-Rupley solvent accessibility over this file's heavy atoms "
+             "(1.4 Å probe), per residue, divided by that residue type's theoretical maximum "
+             f"(Tien et al. 2013). Cut-offs are heuristic: ≤{cut:.0%} buried, "
+             f"≥{EXPOSED_RSA:.0%} exposed."]
+    if covered:
+        lines.append("Buried by something other than the fold itself — an interface or a "
+                     "ligand site, not core packing: " + "; ".join(covered) + ".")
+    lines.append("How to read this: burial is geometry, measured on this one structure. It "
+                 "says a position is packed inside the fold, which is where substitutions "
+                 "most often cost folding stability — it is not itself a stability "
+                 "prediction, and says nothing about function, binding or conservation.")
+    data = {"pdb_id": entry["pdb_id"], "chain": want or None, "cutoff": cut,
+            "observed": len(profile), "buried": len(buried),
+            "positions": [f"{r['resseq']}{r['icode']}" for r in core],
+            "residues": [{k: r[k] for k in ("chain", "resseq", "icode", "resname", "one",
+                                            "core")} | {"rsa": round(r["rsa"], 3)}
+                         for r in shown],
+            "interpretation": [lines[0], lines[-1]],
+            "summary": (f"{len(buried)} buried residue(s) in {entry['pdb_id']}"
+                        + (f" chain {want}" if want else "") + " (RSA ≤ "
+                        + f"{cut:.0%}); most buried: "
+                        + ", ".join(f"{label(r)} {r['rsa']:.0%}" for r in shown[:10]))}
+    return _ok("\n".join(lines), data,
+               hints=["compute_ddg", "predict_mutation_effect", "score_conservation"])
+
+
 def _stability_estimate(mutations: list) -> str:
     """
     The answer to a well-posed "would this mutation destabilize it": a real

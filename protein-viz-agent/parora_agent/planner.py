@@ -89,11 +89,14 @@ def _plan_wanted(prompt: str) -> bool:
     return sum(1 for c in clauses if _PLAN_VERB.search(c)) >= PLAN_MIN_ACTIONS
 
 
-def _tool_catalog(recipes: bool = False) -> str:
+def _tool_catalog(recipes: bool = False, burial: bool = False) -> str:
     """
     One line per tool — name and the first sentence of its description. The
     recipe tools only when the request names a recipe (S15): two more lines in
     every planning prompt changed qwen2.5:14b's plans for plain requests.
+    find_buried_residues (T1/D1) is held back the same way and for the same
+    reason — only the research drafter, which plans "the core", is given it, so
+    every S6 plan prompt stays byte-identical to before it existed (rule 5).
     """
     lines = []
     for t in TOOLS:
@@ -101,6 +104,8 @@ def _tool_catalog(recipes: bool = False) -> str:
         if f["name"] == "list_more_tools":      # a menu, not a step
             continue
         if f["name"] in ("run_recipe", "save_recipe") and not recipes:
+            continue
+        if f["name"] == "find_buried_residues" and not burial:
             continue
         first = re.split(r"(?<=\.)\s", f.get("description", "").strip(), maxsplit=1)[0]
         lines.append(f"- {f['name']}: {first[:140]}")

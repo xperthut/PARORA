@@ -75,6 +75,11 @@ TOOL_GROUPS = {
     "stability": (r"\bdd?g\b|ΔΔ?g|free energy|stabili[sz]|destabili[sz]|thermostab|"
                   r"melting|unfold|foldx|cartesian_ddg|rosetta ddg",
                   {"compute_ddg", "predict_mutation_effect", "score_conservation"}),
+    # T1/D1: "the core" is a burial question, and nothing answered it before
+    # find_buried_residues — a core goal planned find_contacts around residue 1.
+    "burial":   (r"\bcore\b|\bburied\b|\bburial\b|\binterior\b|\bpacked\b|"
+                 r"solvent accessib|\brsa\b|\bexposed\b|\bsurface residues?\b",
+                 {"find_buried_residues", "highlight"}),
     "literature": (r"literature|\bpapers?\b|publicat|publish|pubmed|europe pmc|\bpmid\b|"
                    r"known about|has anyone|reported|\bcitation|\breferences?\b|"
                    r"\bstud(y|ies)\b|in the field|\bdoi\b",
@@ -150,7 +155,14 @@ TOOL_GROUP_BONUS = 0.3
 # S15: the recipe tools arrive through the "recipe" TOOL_GROUPS regex, not the
 # ranker — their documents shifted the IDF of every other tool and dropped
 # run_simulation from a plan prompt's picks (plan-crambin-sim, qwen2.5:14b).
-_UNRANKED = {"run_recipe", "save_recipe"}
+_UNRANKED = {"run_recipe", "save_recipe",
+             # T1/D1, same reason: a new tool's words shift the IDF of every
+             # other tool's document and re-order picks for requests that have
+             # nothing to do with burial (rule 5 — model input a feature does
+             # not own stays byte-identical). find_buried_residues arrives
+             # through the "burial" TOOL_GROUPS regex instead, and the research
+             # drafter is given it by name (_tool_catalog(burial=True)).
+             "find_buried_residues"}
 
 
 @functools.lru_cache(maxsize=1)

@@ -1171,6 +1171,33 @@ TOOLS = [
     },
     {
         "type": "function", "function": {
+            "name": "find_buried_residues",
+            "description": ("Name the buried residues — the core — of the loaded structure, by "
+                            "measuring each residue's relative solvent accessibility. This is "
+                            "what a question about 'the core', 'buried', 'interior' or "
+                            "'packed' positions asks for; it needs no backend. Use it before "
+                            "compute_ddg or predict_mutation_effect when the positions are "
+                            "described as core rather than named."),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "chain": {
+                        "type": "string",
+                        "description": "Optional chain identifier, such as A; every protein "
+                                       "chain when empty.",
+                        "default": ""
+                    },
+                    "max_residues": {"type": "integer", "default": 15}
+                    # No cutoff argument on purpose: qwen2.5:14b passed 0.2 and
+                    # called 72 of 2LZM's 164 residues "the core". The buried
+                    # cut-off is one definition (BURIED_RSA), the same one the
+                    # ΔΔG report's burial line uses.
+                }
+            }
+        }
+    },
+    {
+        "type": "function", "function": {
             "name": "detect_contacts",
             "description": "Detect residue-level contacts between two selections.",
             "parameters": {

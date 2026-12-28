@@ -476,6 +476,78 @@ def _scrub_question(text: str, known: set) -> str:
     return re.sub(r"\s{2,}", " ", text).strip()
 
 
+# D5: a clause of the goal that the drafter did not turn into a question.
+# "investigate how the ligand of 1M17 sits in its site AND WHAT ITS BINDING
+# AFFINITY IS" was drafted as ONE question ("how does the ligand sit"), the
+# affinity clause vanished, and the Vina score was printed under that one
+# question — the exact misreading _RESEARCH_CANNOT exists to refuse, never
+# reached because no question asked about affinity. The clauses are split as
+# the S6 plan card already splits a request (_plan_wanted), and a clause the
+# questions do not cover is added as a question of its own.
+#
+# Only a clause _RESEARCH_CANNOT names (affinity, resistance, selectivity) is
+# added. A clause the tools here CAN answer is answered anyway by the steps
+# the drafter did plan — it is the clause nothing that ran can answer that is
+# silently passed off as answered, and only a question of its own carries the
+# refusal. (A dropped answerable clause stays dropped: the question no step
+# serves can only be reported as "no finding", which is the drop above.)
+_CLAUSE_SPLIT = re.compile(r"[,;]|\band also\b|\bas well as\b|\band\b", re.I)
+_CLAUSE_ASK = re.compile(r"\b(what|how|which|why|whether)\b", re.I)
+# "what its binding affinity is" → "what is its binding affinity".
+_CLAUSE_COPULA = re.compile(r"^(what|how|which|why)\s+(.+?)\s+(is|are|was|were)$", re.I)
+# Words too common here to tell one question from another: a clause is a
+# question the others are not by its OWN terms (affinity, selectivity), never
+# by "residues" or "structure".
+_CLAUSE_GENERIC = {
+    "the", "a", "an", "its", "it", "their", "this", "that", "those", "these", "of", "in",
+    "on", "for", "to", "with", "at", "by", "from", "and", "or", "is", "are", "was", "were",
+    "be", "doe", "do", "did", "ha", "have", "can", "could", "would", "will", "much",
+    "many", "more", "most", "any", "all", "some", "there", "here", "about", "over",
+    "protein", "structure", "residue", "position", "site", "chain", "atom", "ligand",
+    "molecule", "fold", "region", "model", "value", "run", "work", "one", "two", "short",
+    "bind", "bound", "there",
+}
+
+
+def _clause_stems(text: str) -> set:
+    """A clause's own terms, crudely stemmed — the drafter rewords a question
+    it keeps ("how does the ligand sit" for "how the ligand sits"), and a
+    plural or a tense is not a clause it dropped."""
+    out = set()
+    for w in re.findall(r"[A-Za-z0-9]+", text.lower()):
+        w = re.sub(r"(?<=[a-z]{3})(?:ing|ed|es|s)$", "", w)
+        if w not in _CLAUSE_GENERIC and len(w) > 2:
+            out.add(w)
+    return out
+
+
+def _research_clause_questions(goal: str, questions: list) -> list:
+    """Questions for the goal's unanswerable clauses that `questions` leaves
+    unasked (D5)."""
+    out: list = []
+    asked = [_clause_stems(q) for q in questions]
+    for clause in _CLAUSE_SPLIT.split(goal):
+        clause = " ".join((clause or "").split()).strip(" .?!")
+        ask = _CLAUSE_ASK.search(clause or "")
+        if not ask or len(clause) < 8:
+            continue
+        tail = clause[ask.start():].strip()
+        # Only what no tool here can answer, and only when no question already
+        # asks it — the refusal is keyed on the question's own words.
+        if not any(pattern.search(tail) for pattern, _, _ in _RESEARCH_CANNOT):
+            continue
+        stems = _clause_stems(tail)
+        if not stems or any(stems <= q for q in asked):
+            continue
+        if any(pattern.search(q) for q in questions
+               for pattern, _, _ in _RESEARCH_CANNOT if pattern.search(tail)):
+            continue
+        text = _CLAUSE_COPULA.sub(r"\1 \3 \2", tail)
+        out.append(text[0].upper() + text[1:] + "?")
+        asked.append(stems)
+    return out
+
+
 def _research_draft(goal: str, note: str = "") -> dict | None:
     """
     One JSON call: the goal as questions and phases of steps. The files it
@@ -672,6 +744,12 @@ def _research_draft(goal: str, note: str = "") -> dict | None:
         questions = [questions[i - 1] for i in keep]
         for s in flat:
             s["question"] = remap.get(s["question"], 0)
+    # A clause of the goal the drafter never asked (D5) — added after the drop
+    # above, since no step serves it and the drop would take it straight back
+    # out. Unanswerable is the point: the question is what reaches the refusal.
+    if len(questions) < RESEARCH_MAX_QUESTIONS:
+        questions += _research_clause_questions(goal, questions)[
+            :RESEARCH_MAX_QUESTIONS - len(questions)]
     # Whole-structure analyses read the file, not each other (S6/S12), and
     # view steps never depend on view steps. Nor does anything depend ON a
     # view step: find_interactions was made to wait for a `highlight`, which
@@ -1483,6 +1561,15 @@ def _research_answers(rec: dict) -> list:
                       f"{f['goal']}: {f['evidence'][:1200]}")
     by_q: dict = {}
     for f in sorted(rec["findings"], key=_evidence_rank):
+        # A score tagged to no question is left out of the context block
+        # altogether (D5): _question_findings refuses to lend a score to any
+        # question, and printing it here as context handed the findings call
+        # the very numbers that rule withholds — "how does the ligand of 1M17
+        # sit in its site" was answered with the Vina score of an untagged
+        # dock step, under a question whose own evidence never produced it.
+        # A score the drafter DID tag is still that question's own evidence.
+        if not f["question"] and f["tool"] in _SCORE_EVIDENCE:
+            continue
         if not f["question"]:
             by_q.setdefault(0, []).append(line(f))
     ev = []
@@ -1543,7 +1630,15 @@ def _research_answers(rec: dict) -> list:
             # kcal/mol ΔΔG, which says nothing about drug binding.
             + ("\n\nLIMITS of this evidence — write no claim these rule out:\n"
                + "\n".join(f"- {t}" for t in limits) if limits else "")
-            + f"\n\nSCENE:\n{_state_block()[:2000]}")
+            # The structures and chains, not S5's remembered results (D5): a
+            # step's result is remembered the moment it runs, so the Vina
+            # score of a step tagged to no question sat in this block and
+            # "how does the ligand of 1M17 sit in its site" was answered from
+            # it — a number under a question whose evidence never produced it.
+            # The fact check below already reads the Scene without memory for
+            # the same reason; the two now see the same thing.
+            + "\n\nSCENE:\n"
+            + _state_block().split("Remembered results of earlier requests")[0][:2000])
     try:
         response = ollama_client.chat(
             model=MODEL,
@@ -1599,6 +1694,14 @@ def _research_report(rec: dict, status=None) -> str:
         # answered it from nothing ("There is one").
         if not any(f["status"] == "done" for f in ev):
             a = None
+            # Out of the record too (D5), not only out of the page: the
+            # discarded text stayed in rec["answers"], so the provenance, the
+            # turn log and the goal-level checks all read an answer the user
+            # was never shown — and its papers and scores belong to no
+            # question's evidence.
+            answers = [x for x in answers if x["question"] != i]
+            by_q.pop(i, None)
+            rec["answers"] = answers
         # What a number means is the tool's to say, not the model's (T3): the
         # band text and the pTM definition go in as the tool wrote them.
         verbatim = _verbatim_answer(rec, i)

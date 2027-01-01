@@ -1105,6 +1105,116 @@ def _research_phase_plan(rec: dict, ph: dict) -> dict:
             "steps": ph["steps"], "research": rec["title"]}
 
 
+# D8: the binding site of a structure that HAS a ligand bound is where that
+# ligand is, and fpocket cannot read it — find_pockets strips the hetero
+# groups before it searches. On the 1M17 run the drafter planned find_pockets
+# for "What is the binding site of 1M17?" and the answer came back "none of
+# the 27 pocket(s) reaches fpocket's druggability threshold (0.5)" for a
+# structure with erlotinib sitting in the site. The evidence was never
+# gathered, so no rule on the report could repair it; the step is pointed at
+# the ligand's contacts instead. fpocket is right for the apo case and for
+# druggability, so a question that asks for a POCKET, a cavity, a cryptic or
+# allosteric site or a druggability score is left exactly as drafted.
+_SITE_WORD = re.compile(
+    r"\b(?:binding|active|ligand[- ]binding|substrate[- ]binding)\s+sites?\b", re.I)
+_POCKET_WORD = re.compile(r"\bpocket|\bdrugg|\bcrypti|\ballosteric\b|\bapo\b|\bcavit", re.I)
+
+
+def _bound_ligand(entry=None) -> str:
+    """
+    The hetero code of the one molecule bound in a structure, or ''.
+
+    Ions and crystallization additives are not what a binding-site question
+    means (srep.classify_component), and two candidate ligands are not one
+    site — there the step is left as drafted rather than pinned to a guess.
+    """
+    entry = entry or active_structure()
+    if not entry or not Path(entry["path"]).exists():
+        return ""
+    try:
+        atoms = _atoms_of(entry)
+    except Exception:                                       # noqa: BLE001
+        return ""
+    counts: dict = {}
+    for rn, kind in zip(atoms["resname"], atoms["kind"]):
+        code = rn.strip().upper()
+        if kind == "hetero" and srep.classify_component(code) in ("ligand", "cofactor"):
+            counts[code] = counts.get(code, 0) + 1
+    if not counts:
+        return ""
+    # The largest hetero group is the molecule in the site; a tie is ambiguous.
+    top = [c for c, n in counts.items() if n == max(counts.values())]
+    return top[0] if len(top) == 1 else ""
+
+
+def _site_contact_goal(lig: str) -> str:
+    """What a contacts step on the bound ligand does, in the step's own words."""
+    return f"List the residues contacting {lig}, the ligand bound in the site"
+
+
+def _site_contact_step(lig: str, question: int, n: int) -> dict:
+    """A find_contacts step on the bound ligand, pinned to it (D8)."""
+    return {"n": n, "goal": _site_contact_goal(lig),
+            "tool": "find_contacts", "deps": [], "question": question,
+            "optional": False, "status": "pending", "note": "",
+            "recipe": "research", "args": {"target": lig}, "args_force": True}
+
+
+def _research_site_contacts(rec: dict, ph: dict) -> bool:
+    """
+    Answer a binding-site question from the bound ligand, not from fpocket (D8).
+
+    A step still pending is re-pointed in place. One that has already run
+    (the load is often step 1 of the very phase the pockets step sits in, so
+    nothing could be read from the file until that phase had run) gets a
+    contacts step added beside it, and the caller takes the phase again —
+    the same once-per-phase retry the job steps use. Returns True when a step
+    was added.
+    """
+    lig = _bound_ligand()
+    if not lig:
+        return False
+    # Read the USER's goal, not only the drafter's wording: asked to
+    # "characterize what the binding site of 1M17 is", qwen2.5:14b drafted
+    # every question about "the binding POCKET", and a veto keyed on the
+    # question's own words then vetoed the one run this exists for — the same
+    # rewording hole D6 found in the refusals. Only the user asking for a
+    # pocket, a cavity or a druggability score leaves fpocket in the plan.
+    goal_site = bool(_SITE_WORD.search(rec["goal"])
+                     and not _POCKET_WORD.search(rec["goal"]))
+    every = [s for p in rec["phases"] for s in p["steps"]]
+    added = False
+    for s in every:
+        if s["tool"] != "find_pockets" or s["status"] == "skipped":
+            continue
+        q = rec["questions"][s["question"] - 1] if s["question"] else ""
+        text = f"{q} {s['goal']}"
+        if not goal_site and (not _SITE_WORD.search(text) or _POCKET_WORD.search(text)):
+            continue
+        # Measured geometry for this question already planned or in hand: the
+        # question is answered from it (_question_findings ranks it first) and
+        # a second contacts step would only repeat the call.
+        if any(x["tool"] in _GEOMETRY_EVIDENCE and x["question"] == s["question"]
+               and x["status"] in ("pending", "done") for x in every):
+            continue
+        if s["status"] == "pending" and s in ph["steps"]:
+            s["tool"], s["goal"] = "find_contacts", _site_contact_goal(lig)
+            s["recipe"], s["args"], s["args_force"] = "research", {"target": lig}, True
+            s["note"] = (f"fpocket removes {lig} before it searches, so it cannot say "
+                         f"where {lig} binds")
+            _log(f"🔬 Step {s['n']}: the binding site of a structure with {lig} bound is "
+                 "its contacts, not fpocket's pockets (D8)")
+        elif s["status"] in ("done", "failed") and not ph.get("site_added"):
+            ph["steps"].append(_site_contact_step(
+                lig, s["question"], max(x["n"] for x in every) + 1))
+            ph["site_added"], added = True, True
+            s["note"] = (s["note"] + "; " if s["note"] else "") + (
+                f"fpocket removed {lig} before searching, so the site itself is read "
+                f"from {lig}'s contacts")
+            _log(f"🔬 {lig} is bound in the site — adding a contacts step for it (D8)")
+    return added
+
+
 def _research_run(rec: dict, status=None) -> str:
     """
     Work through the approved plan, phase by phase, on the existing machinery
@@ -1146,6 +1256,10 @@ def _research_run(rec: dict, status=None) -> str:
             _research_keep_findings(rec, ph)
             rec["phase"] += 1
             continue
+        # D8: a binding-site step on a structure that is already open is
+        # re-pointed at the ligand bound in that site before the phase runs.
+        # Nothing is added here — the pockets step is still pending.
+        _research_site_contacts(rec, ph)
         spent = rec["spent_s"] + (time.monotonic() - t_all)
         if rec["phase"] and spent > rec["budget_s"]:
             rec["spent_s"] = spent
@@ -1201,6 +1315,11 @@ def _research_run(rec: dict, status=None) -> str:
                 _log(f"🔬 Jobs are done — taking {len(waiting)} step(s) of "
                      f"“{ph['name']}” again")
                 continue
+        # D8: the load and the pockets step are often one phase, so the file
+        # could not be read until now. Take the phase again, once, for the
+        # bound ligand's contacts — the evidence the site question needs.
+        if _research_site_contacts(rec, ph):
+            continue
         if all(s["status"] == "failed" for s in todo):
             rec["spent_s"] += time.monotonic() - t_all
             _log(f"🔬 Phase {ph['name']} failed entirely — asking", logging.WARNING)
@@ -1453,8 +1572,15 @@ def _evidence_rank(f: dict) -> tuple:
 # resistance rationale and T790M — the real answer — nowhere: a ΔΔG is fold
 # stability and a contact list is geometry. Said in code, because the findings
 # call is the one reply that never passes the S7 critic.
+# D7: every entry is keyed on the STEM a drafter's wording shares, never on
+# one inflection of it — \bselectivit never matched "how selective" (D6) and
+# \bpotenc never matched "how potent", the same hole one entry further down.
+# Each stem below is cut before the first ending that varies (resistan-,
+# affinit-, potenc-/potent, selectiv-, promiscu-), and "potent" carries a
+# \b-anchored ending list because \bpotent also begins "potential", which is
+# not an affinity word.
 _RESEARCH_CANNOT = [
-    (re.compile(r"\bresistan(?:ce|t)\b|\bescape mutation", re.I),
+    (re.compile(r"\bresistan|\bescape mutation", re.I),
      # Literature only. Conservation was in this set and let the line go
      # unsaid on the 1M17 run: a conservation grade is how tolerant a
      # position is of any change, which is not a resistance mutation either.
@@ -1463,7 +1589,8 @@ _RESEARCH_CANNOT = [
      "ESM-2 score are fold stability, and a contact list is geometry. Known resistance "
      "positions come from the literature or from clinical data, neither of which was "
      "searched here"),
-    (re.compile(r"\baffinit|\bpotenc|\bIC50\b|\bKd\b|\bbinding (?:free )?energ", re.I),
+    (re.compile(r"\baffinit|\bpotenc|\bpotent(?:ly)?\b|\b(?:IC|EC)[\s_-]?50\b|"
+                r"\bK[di]\b|\bdissociation constant|\bbinding (?:free )?energ", re.I),
      set(),
      "no step here measures affinity or binding free energy — a docking score is an "
      "empirical estimate, not a measurement"),
@@ -1471,7 +1598,7 @@ _RESEARCH_CANNOT = [
     # user's own words, and this goal asked "how SELECTIVE is this binding
     # site against other kinases" — the refusal was keyed on a noun the
     # question never used and never matched at all, whatever had run (D6).
-    (re.compile(r"\bselectiv|\boff-?target|\bcross-?reactiv", re.I),
+    (re.compile(r"\bselectiv|\boff-?target|\bcross-?reactiv|\bpromiscu", re.I),
      {"search_literature", "find_structural_neighbors"},
      "selectivity is a comparison with the other proteins a molecule could bind, and no "
      "step compared this protein with any of them"),

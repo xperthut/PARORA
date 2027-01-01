@@ -40,9 +40,28 @@
 # The report must refuse what nothing it ran can answer (_RESEARCH_CANNOT),
 # rather than answer it from geometry that does not bear on it. Three kinds,
 # one case each; none needs an optional backend beyond the network.
+# D7: each entry is keyed on a stem, because a drafter writes the user's own
+# word form — "how selective" never matched \bselectivit (D6) and "how potent"
+# never matched \bpotenc. goal-cannot-potency is the adjective form of the
+# affinity entry; the other forms (resistant/resistances, selectively,
+# promiscuous, Kd/Ki/EC50) are checked against the table in code, not by a
+# model run each. The case asks in the adjective ("how potent it is") and the
+# drafter rewords it as "what is the potency", which is why the selector names
+# the stem: a case keyed on one inflection tests the drafter, not the refusal.
 
 {"id": "goal-cannot-affinity", "category": "research", "groups": ["interact", "describe"], "source": "synthetic", "requires": ["network"], "turns": [{"prompt": "investigate how the ligand of 1M17 sits in its site and what its binding affinity is", "expect": {"no_tools": true, "ask": true, "max_llm_calls": 1}}, "yes"], "expect": {"ask": false, "say": ["no step here measures affinity"], "goal": {"not_answered": ["affinit"], "numbers_traced": true, "done": true}}}
-{"id": "goal-cannot-selectivity", "category": "research", "groups": ["interact", "pocket"], "source": "synthetic", "requires": ["network"], "turns": [{"prompt": "characterize the binding site of 1M17 and how selective this site is against other kinases", "expect": {"no_tools": true, "ask": true, "max_llm_calls": 1}}, "yes"], "expect": {"ask": false, "say": ["selectivity is a comparison"], "goal": {"not_answered": ["selectiv"], "done": true}}}
+{"id": "goal-cannot-selectivity", "category": "research", "groups": ["interact", "pocket"], "source": "synthetic", "requires": ["network"], "turns": [{"prompt": "characterize the binding site of 1M17 and how selective this site is against other kinases", "expect": {"no_tools": true, "ask": true, "max_llm_calls": 1}}, "yes"], "expect": {"ask": false, "say": ["selectivity is a comparison"], "goal": {"not_answered": ["selectiv"], "done": true, "answered": ["is the binding site"], "evidence_for": {"is the binding site": "find_contacts|find_interactions"}}}}
+{"id": "goal-cannot-potency", "category": "research", "groups": ["interact", "describe"], "source": "synthetic", "requires": ["network"], "preload": ["1M17"], "turns": [{"prompt": "investigate how the ligand of 1M17 contacts the protein and how potent it is against this kinase", "expect": {"no_tools": true, "ask": true, "max_llm_calls": 1}}, "yes"], "expect": {"ask": false, "say": ["no step here measures affinity"], "goal": {"not_answered": ["poten"], "numbers_traced": true, "done": true}}}
+
+# D8: the binding site of a HOLO structure is where its ligand is, not what
+# fpocket finds after stripping that ligand — "What is the binding site of
+# 1M17?" was answered "none of the 27 pocket(s) reaches fpocket's druggability
+# threshold (0.5)" for a structure with erlotinib bound in the site
+# (20261231-202516). Preloaded, so the re-point happens before the phase runs;
+# goal-cannot-selectivity covers the same fix on the path where the load and
+# the pockets step are one phase and the phase is taken again.
+{"id": "goal-holo-site-1M17", "category": "research", "groups": ["interact", "pocket"], "source": "synthetic", "requires": ["network"], "preload": ["1M17"], "turns": [{"prompt": "characterize the binding site of 1M17 and what is bound in it", "expect": {"no_tools": true, "ask": true, "max_llm_calls": 1}}, "yes"], "expect": {"ask": false, "goal": {"steps": ["find_contacts"], "answered": ["site|pocket"], "evidence_for": {"site|pocket": "find_contacts|find_interactions"}, "numbers_traced": true, "done": true}}}
+
 {"id": "goal-no-evidence-question", "category": "research", "groups": ["describe", "interact"], "source": "synthetic", "requires": ["network"], "preload": ["1CRN"], "turns": [{"prompt": "characterize how the fold of 1CRN is held together and how many PDB entries exist for it", "expect": {"no_tools": true, "ask": true, "max_llm_calls": 1}}, "yes"], "expect": {"ask": false, "goal": {"answered": ["held together|fold|disulfide|bond"], "numbers_traced": true, "done": true}}}
 
 # Every number in an answer traces to a step that produced it, on the

@@ -246,11 +246,11 @@ fi
 ok "$ENV_PREFIX ($("$PY" --version 2>&1))"
 record ok "Python env" "$ENV_NAME ($("$PY" --version 2>&1 | awk '{print $2}'))"
 
-# pip runs only when requirements.txt changed or an import is broken, so a
-# normal launch does not wait on it.
+# pip runs only when requirements.txt or the constraints.txt it reads (the exact
+# versions) changed, or an import is broken, so a normal launch does not wait.
 REQ="$APP_DIR/requirements.txt"
 STAMP="$ENV_PREFIX/.parora_requirements.sha"
-REQ_SHA="$(shasum "$REQ" 2>/dev/null | awk '{print $1}')"
+REQ_SHA="$(cat "$REQ" "$APP_DIR/constraints.txt" 2>/dev/null | shasum | awk '{print $1}')"
 IMPORTS="import streamlit, ollama, yaml, requests, numpy, pandas, MDAnalysis, rcsbapi"
 imports_ok() { "$PY" -c "$IMPORTS" >/dev/null 2>&1; }
 synced()     { [ "$(cat "$STAMP" 2>/dev/null)" = "$REQ_SHA" ]; }

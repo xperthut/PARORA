@@ -210,6 +210,7 @@ def main():
         os.environ["PARORA_MODEL_APP"] = a.model
     R.discover_tools()
     stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    revision = R.git_revision()
     out_dir = R.REPORTS / f"{stamp}-m1"
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -231,7 +232,7 @@ def main():
         skipped = skip                      # identical across arms by construction
         summary.append(summarise(arm, res, wall))
 
-    report = {"stamp": stamp, "arms": arms, "summary": summary,
+    report = {"stamp": stamp, "git": revision, "arms": arms, "summary": summary,
               "model": a.harness.app.MODEL, "think": a.harness.app.THINK,
               "ollama_host": a.harness.app.OLLAMA_HOST,
               "fallback_calls": getattr(a.harness.app.ollama_client, "fallbacks", 0),

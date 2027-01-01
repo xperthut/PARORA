@@ -5,7 +5,7 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential && rm -rf /var/lib/apt/lists/*
 
-COPY protein-viz-agent/requirements.txt .
+COPY protein-viz-agent/requirements.txt protein-viz-agent/constraints.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Full-featured Streamlit agent (app.py) and every local module it imports

@@ -108,6 +108,7 @@ import os
 import re
 import shutil
 import statistics
+import subprocess
 import sys
 import time
 from collections import defaultdict
@@ -691,6 +692,24 @@ def compare(old_path: Path, results: list):
 
 # ── Main ─────────────────────────────────────────────────────────────────────
 
+def git_revision() -> dict:
+    """The commit this run scores, and the files that differ from it
+    (edited or new; ignored files are not listed).
+
+    `commit` is None when git or the repository is missing (a source archive,
+    the Docker image): a run must not fail over its own label.
+    """
+    def git(*args):
+        return subprocess.run(["git", "-C", str(HERE), *args], check=True, timeout=30,
+                              capture_output=True, text=True).stdout
+    try:
+        commit = git("rev-parse", "HEAD").strip()
+        modified = [line[3:] for line in git("status", "--porcelain").splitlines()]
+    except (OSError, subprocess.SubprocessError):
+        return {"commit": None, "dirty": None, "modified": []}
+    return {"commit": commit, "dirty": bool(modified), "modified": modified}
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--cases", type=Path, default=CASES)
@@ -738,6 +757,7 @@ def main():
         os.environ["PARORA_SPECIALISTS"] = "1" if a.specialists == "on" else "0"
     discover_tools()                      # before app.py is imported
     stamp =dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    revision = git_revision()   # now, not at the end: a commit can land mid-run
     out_dir = REPORTS / stamp
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -812,7 +832,7 @@ def main():
     if fallbacks:
         print(f"  fallback calls {fallbacks} (served by {h.app.ollama_client.hosts[1]}, "
               f"not {h.app.OLLAMA_HOST} — latency is mixed)")
-    report = {"stamp": stamp, "model": h.app.MODEL, "think": h.app.THINK,
+    report = {"stamp": stamp, "git": revision, "model": h.app.MODEL, "think": h.app.THINK,
               "ollama_host": h.app.OLLAMA_HOST, "fallback_calls": fallbacks,
               "specialists": h.app.SPECIALISTS_ON, "options": h.app.OLLAMA_OPTIONS,
               "cases_file": str(a.cases), "repeat": a.repeat, "backends": have,

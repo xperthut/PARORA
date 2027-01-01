@@ -439,6 +439,7 @@ PARORA/
 │   ├── pymol_render.py / pymol_worker.py  # PyMOL ray-traced rendering
 │   ├── analysis_tools.py         # Notebook-derived deterministic analysis
 │   ├── requirements.txt          # Python dependencies (pip)
+│   ├── constraints.txt           # Exact version of every Python package, read by requirements.txt
 │   ├── Dockerfile                # Container configuration (builds app.py)
 │   ├── structures/ membranes/ prepared/ logs/  # Runtime dirs, gitignored, created on demand
 │   ├── foldseek_db/              # Optional Foldseek reference database, gitignored

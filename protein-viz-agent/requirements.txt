@@ -1,3 +1,5 @@
+# What PARORA needs. The exact versions are in constraints.txt.
+-c constraints.txt
 fastapi
 uvicorn[standard]
 streamlit

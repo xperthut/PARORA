@@ -201,8 +201,9 @@ What `run.sh` checks or installs, in order (all without asking):
 4. **Python packages** from `protein-viz-agent/requirements.txt`, installed
    with pip: `fastapi`, `uvicorn[standard]`, `streamlit`, `watchdog`,
    `ollama`, `pyyaml`, `rcsb-api`, `requests`, `MDAnalysis`, `numpy`,
-   `pandas`, `biopython`, `rdkit`. pip runs again only when
-   `requirements.txt` changes (stamp: `<env>/.parora_requirements.sha`).
+   `pandas`, `biopython`, `rdkit`, at the exact versions in
+   `constraints.txt`. pip runs again only when `requirements.txt` or
+   `constraints.txt` changes (stamp: `<env>/.parora_requirements.sha`).
 5. **Ollama**: installed with the official script (needs sudo) if missing, and
    started if it isn't running. When no systemd service is running it, the
    script starts `ollama serve` in the background and logs to

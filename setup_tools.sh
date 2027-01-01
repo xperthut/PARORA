@@ -547,8 +547,17 @@ echo
 # accepted by the user in person, so this script will not download either.
 echo "── ddG force field (FoldX / Rosetta) ────────────────────────────────────"
 ddg_found=""
+ddg_expired=""
+# A FoldX licence is dated and the date is compiled in: past it the binary still
+# runs and still prints its name, so reporting it as found would contradict what
+# ddg.py then does with it (todo.txt D9).
 for cand in "${FOLDX_BIN:-}" "$(command -v foldx 2>/dev/null)"; do
-    [ -n "$cand" ] && [ -x "$cand" ] && { ddg_found="FoldX ($cand)"; break; }
+    [ -n "$cand" ] && [ -x "$cand" ] || continue
+    if "$cand" --version 2>&1 | grep -qiE 'time has expired|licen[cs]e (has )?expired'; then
+        [ -n "$ddg_expired" ] || ddg_expired="$cand"
+        continue
+    fi
+    ddg_found="FoldX ($cand)"; break
 done
 if [ -z "$ddg_found" ]; then
     for cand in "${ROSETTA_DDG_BIN:-}" "$(command -v cartesian_ddg 2>/dev/null)"; do
@@ -557,7 +566,14 @@ if [ -z "$ddg_found" ]; then
 fi
 if [ -n "$ddg_found" ]; then
     echo "Found -- $ddg_found"
+    [ -n "$ddg_expired" ] && echo "  (FoldX at $ddg_expired skipped: licence expired)"
     STATUS_DDG="found ($ddg_found)"
+elif [ -n "$ddg_expired" ]; then
+    echo "FoldX is installed at $ddg_expired but its licence has expired, so compute_ddg will"
+    echo "report unavailable and stability questions get the ESM-2 + burial proxy instead."
+    echo "FoldX licences are dated, not renewed in place: sign in to the same academic account"
+    echo "at foldxsuite.crg.eu, download the current build and unpack it beside the old one."
+    STATUS_DDG="FoldX licence expired"
 else
     echo "None installed. compute_ddg will report unavailable, and stability questions get"
     echo "the ESM-2 + burial proxy instead (which is not a ddG)."

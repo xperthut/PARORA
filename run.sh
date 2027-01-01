@@ -502,11 +502,23 @@ find_vina() {
 }
 # S14.4: a ΔΔG force field, if the user has installed one themselves. Both
 # FoldX and Rosetta need a licence, so this only ever looks.
+# A FoldX licence is dated and the expiry is compiled into the binary: past it
+# the executable still runs and still prints its name, so an expired build used
+# to be reported as the engine and then rejected by ddg.py, with every ΔΔG
+# failing minutes later for an unrelated-looking reason (todo.txt D9).
+foldx_expired() {
+    [ -x "$1" ] || return 1
+    "$1" --version 2>&1 | grep -qiE 'time has expired|licen[cs]e (has )?expired'
+}
+
 find_ddg() {
     DDG_ENGINE=""
+    DDG_FOLDX_EXPIRED=""
     local c p
     for c in "$(command -v foldx 2>/dev/null)" $(for p in $(env_path 'foldx'); do echo "$p/bin/foldx"; done); do
-        [ -n "$c" ] && [ -x "$c" ] && { FOLDX_BIN="$c"; DDG_ENGINE="FoldX ($c)"; return 0; }
+        [ -n "$c" ] && [ -x "$c" ] || continue
+        foldx_expired "$c" && { DDG_FOLDX_EXPIRED="$c"; continue; }
+        FOLDX_BIN="$c"; DDG_ENGINE="FoldX ($c)"; return 0
     done
     for c in "$(command -v cartesian_ddg 2>/dev/null)" \
              "${ROSETTA_DDG_BIN:-}" "${ROSETTA_HOME:-/nonexistent}/bin/cartesian_ddg"; do
@@ -515,9 +527,13 @@ find_ddg() {
     # An engine the user unpacked beside the repo. FoldX/ and Rosetta/ are
     # gitignored, so this finds only what that one user put there, and still
     # installs and downloads nothing — it just saves them an export.
-    c="$(find "$ROOT/FoldX" -maxdepth 3 -type f -name 'foldx[0-9]*' -perm -u+x \
-         ! -name '._*' 2>/dev/null | sort | tail -1)"
-    [ -n "$c" ] && { FOLDX_BIN="$c"; DDG_ENGINE="FoldX ($c)"; return 0; }
+    # Newest name first, so a build unpacked beside an expired one wins.
+    while IFS= read -r c; do
+        [ -n "$c" ] || continue
+        foldx_expired "$c" && { [ -n "$DDG_FOLDX_EXPIRED" ] || DDG_FOLDX_EXPIRED="$c"; continue; }
+        FOLDX_BIN="$c"; DDG_ENGINE="FoldX ($c)"; return 0
+    done <<< "$(find "$ROOT/FoldX" -maxdepth 3 -type f -name 'foldx[0-9]*' -perm -u+x \
+                ! -name '._*' 2>/dev/null | sort -r)"
     c="$(find "$ROOT/Rosetta" -maxdepth 6 -name 'cartesian_ddg*' ! -name '._*' \
          2>/dev/null | sort | tail -1)"
     [ -n "$c" ] && [ -x "$c" ] && { ROSETTA_DDG_BIN="$c"; DDG_ENGINE="Rosetta ($c)"; return 0; }
@@ -660,6 +676,15 @@ opt_result "AutoDock Vina" "$VINA_PYTHON"
 # user. Found if they put one on this machine.
 if [ -n "$DDG_ENGINE" ]; then
     opt_result "ΔΔG engine" "$DDG_ENGINE"
+    [ -n "${DDG_FOLDX_EXPIRED:-}" ] && \
+        warn "  FoldX at $DDG_FOLDX_EXPIRED was skipped: its licence has expired."
+elif [ -n "${DDG_FOLDX_EXPIRED:-}" ]; then
+    warn "ΔΔG engine — FoldX is installed at $DDG_FOLDX_EXPIRED but its licence has expired,"
+    warn "  so compute_ddg reports unavailable and stability questions get the ESM-2 + burial"
+    warn "  proxy instead. FoldX licences are dated: sign in to the same academic account at"
+    warn "  foldxsuite.crg.eu, download the current build and unpack it beside the old one —"
+    warn "  the newer binary is picked up by itself, with no export to set."
+    record warn "ΔΔG engine" "FoldX licence expired"
 else
     warn "ΔΔG engine — none installed (compute_ddg reports unavailable; stability questions"
     warn "  get the ESM-2 + burial proxy instead). Both need a licence you accept yourself:"

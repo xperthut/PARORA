@@ -773,7 +773,7 @@ def tool_compute_ddg(residue: str, mutant: str = "", wildtype: str = "", chain: 
     if not entry:
         return _fail(NO_STRUCTURE)
     if not ddg.available():
-        return _fail(ddg.UNAVAILABLE, {"unavailable": "ddg"},
+        return _fail(ddg.unavailable_message(), {"unavailable": "ddg"},
                      hints=["predict_mutation_effect"])
 
     many = _ddg_positions(residue)

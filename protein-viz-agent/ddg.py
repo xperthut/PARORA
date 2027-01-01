@@ -17,7 +17,9 @@
 #
 #             Discovery: FOLDX_BIN (and FOLDX_ROTABASE for FoldX 4's
 #             rotabase.txt), ROSETTA_DDG_BIN, else PATH, else a conda env
-#             whose name mentions foldx or rosetta.
+#             whose name mentions foldx or rosetta. A FoldX whose licence has
+#             expired is passed over as if it were not installed, since it
+#             runs and exits 0 but computes nothing: see find_foldx.
 #
 #             Sign convention, both engines and this module: ΔΔG > 0 =
 #             destabilizing (the mutant folds less favourably than the wild
@@ -125,6 +127,32 @@ def _env_binaries(pattern: str, names: list) -> list:
 
 # ── FoldX ────────────────────────────────────────────────────────────────────
 
+# The FoldX academic licence is time-limited and the expiry is compiled into
+# the binary: past its date the executable still runs, still prints its own
+# name, and still exits 0 — it just refuses to compute anything. The banner
+# test below therefore used to accept an expired binary, `engines()` reported
+# FoldX present, and every ΔΔG died several minutes later inside BuildModel
+# with "produced no ΔΔG output", which tells the user nothing about the real
+# cause and, when Rosetta was also installed, skipped the engine that would
+# have worked. A binary that says it has expired is not a working binary, so
+# it is passed over here and reported as unavailable, which is what a missing
+# optional backend must do (CLAUDE.md rule 7).
+_FOLDX_EXPIRED = re.compile(
+    r"time\s+has\s+expired|licen[cs]e\s+(?:has\s+)?expired|expired\s+licen[cs]e", re.I)
+# "Your foldX time has expired on 2026-Dec-31" — the date is worth quoting back.
+_FOLDX_EXPIRY_DATE = re.compile(r"expired\s+on\s+([0-9A-Za-z][-0-9A-Za-z]{4,20})", re.I)
+
+
+def _expiry_note(exe: str, output: str) -> str:
+    """Why an installed-but-expired FoldX was passed over, for the user to act on."""
+    m = _FOLDX_EXPIRY_DATE.search(output)
+    when = f" on {m.group(1)}" if m else ""
+    return (f"A FoldX binary is installed at {exe}, but it reports that its licence "
+            f"expired{when}, so it can no longer compute. FoldX licences are dated: sign in "
+            "to the same academic account at foldxsuite.crg.eu, download the current build, "
+            "and unpack it beside the old one — PARORA picks up the newer binary by itself.")
+
+
 def find_foldx(force_rescan: bool = False):
     """A working FoldX binary, or None. FoldX prints its banner and exits 0 with no command."""
     if "foldx" in _cached and not force_rescan:
@@ -133,17 +161,34 @@ def find_foldx(force_rescan: bool = False):
     candidates += _env_binaries("foldx", ["foldx", "FoldX"])
     candidates += _repo_binaries("FoldX", ["foldx[0-9]*", "foldx", "FoldX"], depth=3)
     _cached["foldx"] = None
+    _cached["foldx_expired"] = ""
     for exe in candidates:
         if not exe or not Path(exe).exists():
             continue
         try:
             r = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=60)
-            if "foldx" in (r.stdout + r.stderr).lower():
-                _cached["foldx"] = exe
-                break
+            out = r.stdout + r.stderr
+            if "foldx" not in out.lower():
+                continue
+            if _FOLDX_EXPIRED.search(out):
+                # Keep looking: a current build may be unpacked beside the old one.
+                if not _cached["foldx_expired"]:
+                    _cached["foldx_expired"] = _expiry_note(exe, out)
+                continue
+            _cached["foldx"] = exe
+            break
         except Exception:
             continue
+    if _cached["foldx"]:
+        _cached["foldx_expired"] = ""
     return _cached["foldx"]
+
+
+def foldx_expired() -> str:
+    """An installed FoldX's expiry message, or "" — empty once a current one is found."""
+    if "foldx" not in _cached:
+        find_foldx()
+    return _cached.get("foldx_expired", "")
 
 
 def _foldx_mutation(chain: str, wt: str, resseq: int, icode: str, mut: str) -> str:
@@ -196,7 +241,7 @@ def repair_structure(pdb_path: str, timeout: int = 3600,
     """
     exe = find_foldx()
     if exe is None:
-        return False, UNAVAILABLE, None, False
+        return False, unavailable_message(), None, False
     src = Path(pdb_path)
     if not src.exists():
         return False, f"Structure file not found: {pdb_path}", None, False
@@ -258,7 +303,7 @@ def foldx_ddg(pdb_path: str, mutations: list, repair: bool = True,
     """
     exe = find_foldx()
     if exe is None:
-        return False, UNAVAILABLE, {}
+        return False, unavailable_message(), {}
     if not mutations:
         return False, "No mutation given.", {}
     src = Path(pdb_path)
@@ -407,7 +452,7 @@ def rosetta_ddg(pdb_path: str, mutations: list, iterations: int = ROSETTA_ITERAT
     """
     exe = find_rosetta()
     if exe is None:
-        return False, UNAVAILABLE, {}
+        return False, unavailable_message(), {}
     if not mutations:
         return False, "No mutation given.", {}
     src = Path(pdb_path)
@@ -464,6 +509,18 @@ UNAVAILABLE = (
     "ΔΔG.")
 
 
+def unavailable_message() -> str:
+    """
+    UNAVAILABLE, plus why an installed FoldX was passed over when one was.
+
+    The base text is left byte-identical in the ordinary case: it reaches the
+    model as a tool result, and a changed wording there moves eval cases that
+    have nothing to do with ΔΔG (CLAUDE.md rule 5).
+    """
+    note = foldx_expired()
+    return f"{UNAVAILABLE} {note}" if note else UNAVAILABLE
+
+
 def engines() -> list:
     """Names of the ΔΔG engines available on this machine, preferred first."""
     found = []
@@ -488,7 +545,7 @@ def compute(pdb_path: str, mutations: list, engine: str = "auto", **kwargs) -> t
     engine = (engine or "auto").strip().lower()
     have = engines()
     if not have:
-        return False, UNAVAILABLE, {}
+        return False, unavailable_message(), {}
     if engine in ("auto", ""):
         engine = have[0]
     if engine not in have:

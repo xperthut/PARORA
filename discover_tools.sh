@@ -234,8 +234,24 @@ if [ -z "${ROSETTA_DDG_BIN:-}" ]; then
            ! -name '._*' 2>/dev/null | sort | tail -1)"
     [ -n "$_rs" ] && [ -x "$_rs" ] && export ROSETTA_DDG_BIN="$_rs"
 fi
+# A FoldX licence is dated and the date is baked into the binary: an expired one
+# still runs and still prints its name, so exporting it would have this script
+# report an engine that ddg.py then rejects (todo.txt D9). Say so instead.
+_FOLDX_EXPIRY=""
+if [ -n "${FOLDX_BIN:-}" ] && [ -x "${FOLDX_BIN}" ]; then
+    if "$FOLDX_BIN" --version 2>&1 | grep -qiE 'time has expired|licen[cs]e (has )?expired'; then
+        _FOLDX_EXPIRY="$("$FOLDX_BIN" --version 2>&1 | grep -iE 'expired' | head -1 | sed 's/^ *//')"
+        unset FOLDX_BIN
+    fi
+fi
 if [ -n "${FOLDX_BIN:-}" ] || [ -n "${ROSETTA_DDG_BIN:-}" ]; then
     echo "ddG engine found -- FOLDX_BIN=${FOLDX_BIN:-none} ROSETTA_DDG_BIN=${ROSETTA_DDG_BIN:-none}"
+    [ -n "$_FOLDX_EXPIRY" ] && echo "  FoldX ignored, licence expired: $_FOLDX_EXPIRY"
+elif [ -n "$_FOLDX_EXPIRY" ]; then
+    echo "FoldX is installed but its licence expired, so compute_ddg reports unavailable:"
+    echo "  $_FOLDX_EXPIRY"
+    echo "Sign in to the same academic account at foldxsuite.crg.eu, download the current"
+    echo "build and unpack it beside the old one -- the newer binary is picked up by itself."
 else
     echo "No ddG force field -- compute_ddg reports unavailable and stability questions get"
     echo "the ESM-2 + burial proxy. Both engines are licensed: FoldX (foldxsuite.crg.eu,"

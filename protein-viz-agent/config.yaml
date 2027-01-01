@@ -66,9 +66,10 @@ app:
 # Per-role model: PARORA_MODEL_SPECIALIST_<ROLE> or `models` below (roles:
 # viz, analysis, simulation, sequence, literature); unset = the entry
 # point's model. The coordinator, planner and critic keep that model.
-# multihard x3, same session: single agent 3835 s, specialists all-14b
-# 3078 s, literature on 7b 2878 s -- all 24/24. 7b on sequence/viz fell to
-# 15/24 (bad args, steps never run), so only literature gets it.
+# multihard x3, 2026-12-09: single agent 24/24 in 3835 s (3254 s in another
+# run), specialists all-14b 24/24 in 3078 s, literature on 7b 21/24 in
+# 2903 s (the failing case passed 3/3 in a later rerun). 7b on sequence/viz
+# fell to 15/24 (bad args, steps never run), so only literature gets it.
 specialists:
   enabled: true
   models:

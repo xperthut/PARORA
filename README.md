@@ -98,7 +98,7 @@ Before running PARORA, ensure the following are installed on your system. Which 
 
 ### 1. Docker (for containerized deployment)
 
-Docker is required only if you plan to run PARORA via the Docker option. The Docker image builds and runs **`app.py`**, the full 54-tool Streamlit agent, on **port 8501** — not the lighter FastAPI `server.py` on port 8000.
+Docker is required only if you plan to run PARORA via the Docker option. The Docker image builds and runs **`app.py`**, the full 83-tool Streamlit agent, on **port 8501** — not the lighter FastAPI `server.py` on port 8000.
 
 **macOS** — Download and install **Docker Desktop for Mac** (supports both Intel and Apple Silicon):
 [https://www.docker.com/products/docker-desktop/](https://www.docker.com/products/docker-desktop/)

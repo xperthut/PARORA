@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" width="1600" height="900" font-family="'Avenir Next','Montserrat','Helvetica Neue',Arial,sans-serif" role="img" aria-labelledby="ti de">
 <title id="ti">PARORA architecture</title>
-<desc id="de">Three front ends share one agent. The agent uses a local language model to call 82 tools in five specialist roles, backed by optional local engines. Only public databases sit outside the user's hardware.</desc>
+<desc id="de">Three front ends share one agent. The agent uses a local language model to call 83 tools in five specialist roles, backed by optional local engines. Only public databases sit outside the user's hardware.</desc>
 <defs><marker id="h" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="4.2" markerHeight="4.2" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#0B3558"/></marker>
 <clipPath id="c"><rect x="56" y="126" width="400" height="286"/></clipPath></defs>
 <rect width="1600" height="900" fill="#fff"/>
@@ -54,7 +54,7 @@
 <text x="582" y="664" font-size="17" font-weight="500" fill="#4A5F70" text-anchor="start">Chooses the tools and words the answer</text>
 <rect x="1064" y="96" width="460" height="388" rx="14" fill="#fff" stroke="#0F7480" stroke-width="2" />
 <path d="M1064 148V110a14 14 0 0 1 14-14H1510a14 14 0 0 1 14 14V148z" fill="#0F7480"/>
-<text x="1086" y="131" font-size="23" font-weight="700" fill="#fff" text-anchor="start">82 tools, five specialist roles</text>
+<text x="1086" y="131" font-size="23" font-weight="700" fill="#fff" text-anchor="start">83 tools, five specialist roles</text>
 <text x="1086" y="176" font-size="20" font-weight="700" fill="#0F7480" text-anchor="start">Visualization</text>
 <text x="1086" y="200" font-size="17" font-weight="500" fill="#4A5F70" text-anchor="start">Color, select, label, render</text>
 <path d="M1086 216H1502" stroke="#0F7480" stroke-width="1.5" opacity=".25"/>

@@ -89,6 +89,44 @@ _RESEARCH_VERB = re.compile(
 _RESEARCH_GOALY = re.compile(
     r"\b(how|why|which|whether|what)\b|\bmechanism\b|\bresistance\b|\bdrugg|"
     r"\bbinds?\b|\bbinding\b|\bselectivit|\bfunction\b|\bstabilit|\btolerat", re.I)
+# What a clause BEYOND the recipe's own phrase asks (see _recipe_is_the_request).
+# Narrower than _RESEARCH_GOALY, which matches the domain words a recipe's own
+# clause is full of ("binding", "function"): a question word, or one of the
+# three comparisons _RESEARCH_CANNOT refuses.
+_RESEARCH_BEYOND_RECIPE = re.compile(
+    r"\b(how|why|which|whether|what)\b|\bresistan|\bselectiv|\baffinit|"
+    r"\boff-?target", re.I)
+
+
+def _recipe_is_the_request(prompt: str) -> bool:
+    """
+    True when a named recipe (S15) IS the request, so the research mode must
+    leave it alone.
+
+    A recipe named in the prompt keeps the request a recipe — but a goal may
+    OPEN with a recipe-shaped clause. "Characterize the binding site of 1M17
+    AND how selective this site is against other kinases" matched
+    binding_site_report on its first 29 characters, and the veto on any
+    recipe match took the whole goal out of the research mode: the ordinary
+    loop then answered the selectivity half from that one structure's
+    pockets, with no plan, no record and no refusal (D6). The recipe is the
+    request only when no clause outside the phrase that named it asks
+    something of its own.
+    """
+    if rcp.is_save_request(prompt):
+        return True
+    hit = rcp.match(prompt)
+    if not hit:
+        return False
+    start, end = hit[1]
+    rest = prompt[:start] + " " + prompt[end:]
+    for clause in _PLAN_SPLIT.split(rest.lower()):
+        # A worded step is the recipe's own request continuing ("run the
+        # binding site report, then measure ..."), not a second question.
+        if (clause.strip() and _RESEARCH_BEYOND_RECIPE.search(clause)
+                and not _PLAN_VERB.search(clause)):
+            return False
+    return True
 
 
 def _research_wanted(prompt: str) -> bool:
@@ -99,7 +137,7 @@ def _research_wanted(prompt: str) -> bool:
         return False
     if _RESEARCH_EXPLICIT.search(prompt):
         return True
-    if rcp.match(prompt) or rcp.is_save_request(prompt):
+    if _recipe_is_the_request(prompt):
         return False
     if not _RESEARCH_VERB.search(prompt):
         return False
@@ -1429,7 +1467,11 @@ _RESEARCH_CANNOT = [
      set(),
      "no step here measures affinity or binding free energy — a docking score is an "
      "empirical estimate, not a measurement"),
-    (re.compile(r"\bselectivit|\boff-?target", re.I),
+    # "selectiv", not "selectivit": the drafter writes the question in the
+    # user's own words, and this goal asked "how SELECTIVE is this binding
+    # site against other kinases" — the refusal was keyed on a noun the
+    # question never used and never matched at all, whatever had run (D6).
+    (re.compile(r"\bselectiv|\boff-?target|\bcross-?reactiv", re.I),
      {"search_literature", "find_structural_neighbors"},
      "selectivity is a comparison with the other proteins a molecule could bind, and no "
      "step compared this protein with any of them"),
@@ -1529,12 +1571,47 @@ def _verbatim_answer(rec: dict, i: int) -> str:
     return ""
 
 
-def _research_cannot(rec: dict, i: int) -> str:
-    """Why question `i` cannot be answered from what ran, or ''."""
-    done = {f["tool"] for f in rec["findings"] if f["status"] == "done" and f["tool"]}
+# A literature search is the escape _RESEARCH_CANNOT offers for resistance and
+# selectivity, and on its own it is the weakest one: Europe PMC's finding
+# echoes the query it was given ("5 paper(s) on 'selectivity of the binding
+# site against other kinases': Design, Synthesis ... Anticancer Evaluation"),
+# so a search that came back with nothing on the point still reads, to any
+# check on the evidence text, as though the question had been answerable. On
+# the 1M17 selectivity goal it lifted the refusal on the strength of the query
+# alone and the report said "the evidence does not provide specific
+# information", a non-answer in the model's words where "selectivity is a
+# comparison with the other proteins a molecule could bind" belonged (D6).
+# A search answers such a question only in the form the findings call is told
+# to write it: the paper, attributed, with the PMID or DOI printed beside it.
+_LITERATURE_ANSWERING = {"search_literature"}
+_PMID_CITED = re.compile(r"\bPMID\b|\bPMC\d|\bdoi\b|10\.\d{4,}/", re.I)
+
+
+def _research_cannot(rec: dict, i: int, answer: str | None = None) -> str:
+    """
+    Why question `i` cannot be answered from what ran, or ''.
+
+    `answer` is the answer written for this question, when there is one; None
+    means it has not been written yet (the findings call, which is told the
+    refusal before it writes — there a literature step still counts, so the
+    call stays free to answer from a paper it can cite).
+    """
+    # The evidence THIS question was offered (_question_findings: what the
+    # report prints under it and the findings call was handed), not every tool
+    # the run happened to use. A literature step tagged to another question
+    # lifted the refusal here without one line of its evidence ever reaching
+    # this answer.
+    done = {f["tool"] for f in _question_findings(rec, i)
+            if f["status"] == "done" and f["tool"]}
     q = rec["questions"][i - 1]
     for pattern, answering, why in _RESEARCH_CANNOT:
-        if pattern.search(q) and not (answering & done):
+        if not pattern.search(q):
+            continue
+        answers_it = answering & done
+        if (answers_it and answers_it <= _LITERATURE_ANSWERING
+                and answer is not None and not _PMID_CITED.search(answer)):
+            answers_it = set()          # a search, and no paper cited from it
+        if not answers_it:
             return why
     return ""
 
@@ -1715,7 +1792,10 @@ def _research_report(rec: dict, status=None) -> str:
         # Said by code, not trusted to the findings call: a resistance,
         # affinity or selectivity question none of the tools that ran can
         # answer. The answer above reads as if the contact list settled it.
-        cannot = _research_cannot(rec, i)
+        # The answer goes in because a literature step only answers such a
+        # question with a paper it attributes (D6): without the text, a search
+        # that returned five papers on something else lifted the refusal.
+        cannot = _research_cannot(rec, i, a["answer"] if a else "")
         if cannot:
             lines.append(f"  _Not answered: {cannot}._")
         for f in ev:

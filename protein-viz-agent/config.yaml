@@ -68,7 +68,7 @@ app:
 # point's model. The coordinator, planner and critic keep that model.
 # multihard x3 per arm, interleaved, RTX 5070 Ti, 2027-01-01: single agent
 # 20/24 in 1944 s, specialists all-14b 24/24 in 1523 s. The 21.7% gap is
-# almost all one case where the single agent deadlocks (todo.txt D10); minus
+# almost all one case where the single agent deadlocked (D10, fixed since); minus
 # it, 6.9%, and minus both its failures 2.8% -- inside the 24-36 s spread
 # between repeats of one arm. Treat the decomposition as prompt-size
 # management, not as a measured latency win. The 7b literature role is not

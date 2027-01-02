@@ -581,6 +581,7 @@ def _agent_turns(user_prompt: str, status, plan: dict | None, pending: dict | No
     summary_parts = []
     called_sigs: set[str] = set()          # Tracks (name, args) pairs to avoid exact repeats
     failed_sigs: dict[str, str] = {}       # sig -> result, for calls that failed
+    early_sigs: set[str] = set()           # Calls that ran while their plan step was skipped (D10)
     fail_count: dict[str, int] = {}        # tool -> failures left standing (S8)
     selected_ngl_strs: set[str] = set()    # Tracks NGL strings that already have a highlight
     show_rep_fired = False                 # True once any non-ball+stick show has executed
@@ -851,6 +852,14 @@ def _agent_turns(user_prompt: str, status, plan: dict | None, pending: dict | No
             if plan and not result.data.get("needs_user_choice"):
                 # A step is ticked by the tool it asked for, even when an
                 # equivalent tool answered it (S8).
+                # D10: a call whose own step is skipped (its dependency failed)
+                # runs as a helper and ticks nothing. Kept, so that it can run
+                # again if the dependency's retry reopens the step.
+                if (result.ok and _plan_step_for(plan, asked_tool) is None
+                        and _plan_step_for({"steps": [
+                            {**s, "status": "pending"} for s in plan["steps"]
+                            if s["status"] == "skipped"]}, asked_tool)):
+                    early_sigs.add(sig)
                 _advance_plan(plan, asked_tool, result)
                 _show_plan()
             if (plan and plan.get("recipes") and result.ok and name in (
@@ -1296,7 +1305,18 @@ def _agent_turns(user_prompt: str, status, plan: dict | None, pending: dict | No
 
             # ── Dedup: exact same call ──────────────────────────────────────
             sig = f"{name}:{json.dumps(args, sort_keys=True)}"
-            if sig in called_sigs:
+            # D10: this call ran before the step it serves could count it — the
+            # step was skipped, its dependency having failed — and the
+            # dependency is done now. Skipped as a duplicate, the step stayed
+            # open for good and the steps behind it were deferred for good. Run
+            # again, not ticked from the earlier result: that one was made
+            # without the dependency's.
+            rerun = bool(step and sig in early_sigs)
+            if rerun:
+                early_sigs.discard(sig)
+                _log(f"↻ Running {name} again — plan step {step['n']} was skipped "
+                     "when it first ran and is open now")
+            if sig in called_sigs and not rerun:
                 _log(f"⏭ Skipped duplicate: {name}")
                 # Worded as a failure when the first one failed: a bare
                 # "Already called" let qwen2.5:14b report an ONIOM setup that
@@ -1309,7 +1329,7 @@ def _agent_turns(user_prompt: str, status, plan: dict | None, pending: dict | No
                 continue
 
             # ── Dedup: ball+stick show for an already-selected NGL string ───
-            if name == "show" and args.get("rep_type", "") == "ball+stick":
+            if name == "show" and args.get("rep_type", "") == "ball+stick" and not rerun:
                 ngl_candidate = resolve_selection(args.get("selection", ""))
                 if ngl_candidate in selected_ngl_strs:
                     _log(f"⏭ Skipped 'show ball+stick' — already highlighted")
@@ -1318,7 +1338,7 @@ def _agent_turns(user_prompt: str, status, plan: dict | None, pending: dict | No
                     continue
 
             # ── Dedup: select for an already-selected NGL string ────────────
-            if name == "select":
+            if name == "select" and not rerun:
                 ngl_candidate = resolve_selection(args.get("expression", ""))
                 if ngl_candidate in selected_ngl_strs:
                     _log(f"⏭ Skipped duplicate select — '{ngl_candidate}' already selected")
